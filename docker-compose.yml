@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: oppfilter
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-oppfilter_dev}
+      POSTGRES_DB: oppfilter
+    ports:
+      # Exposed so you can psql from the host during development.
+      - "5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oppfilter -d oppfilter"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # The Telegram bot: onboarding, menus, billing. Talks to users, never reads
+  # channels.
+  bot:
+    build: .
+    command: python -m oppfilter.bot
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://oppfilter:${POSTGRES_PASSWORD:-oppfilter_dev}@db:5432/oppfilter
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Background pipeline: collector -> extractor -> matcher -> ranker -> digest.
+  # Holds the MTProto session, so exactly one replica may ever run.
+  worker:
+    build: .
+    command: python -m oppfilter.worker
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://oppfilter:${POSTGRES_PASSWORD:-oppfilter_dev}@db:5432/oppfilter
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./sessions:/app/sessions
+    restart: unless-stopped
+
+volumes:
+  pgdata:

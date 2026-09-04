@@ -1,0 +1,23 @@
+# Local development only. Docker Compose loads this automatically on top of
+# docker-compose.yml; it is not deployed. Mounts the source so edits take
+# effect without a rebuild -- in production the code is baked into the image.
+services:
+  bot:
+    volumes:
+      - ./oppfilter:/app/oppfilter
+      - ./migrations:/app/migrations
+      - ./scripts:/app/scripts
+
+  worker:
+    volumes:
+      - ./oppfilter:/app/oppfilter
+      - ./migrations:/app/migrations
+      - ./scripts:/app/scripts
+      - ./sessions:/app/sessions
+      - ./tests:/app/tests
+      - ./pytest.ini:/app/pytest.ini:ro
+      # The prototype's channel list and cursors, read by scripts/seed.py to
+      # carry the 11 existing channels (and their last-seen message ids) into
+      # the database. Read-only: the new stack must never write to them.
+      - ./channels.py:/app/channels.py:ro
+      - ./state.json:/app/state.json:ro
