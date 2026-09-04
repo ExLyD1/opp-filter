@@ -1,0 +1,104 @@
+"""
+Digest assembly: the per-user half of the pipeline.
+
+Runs hourly and picks up only the users whose local digest hour has just
+arrived, so one worker serves every timezone without a per-user scheduler.
+
+Order matters for cost. Entitlement is checked first, then the free SQL
+shortlist, and only then the one paid ranker call -- so a lapsed subscriber,
+or a user with nothing new, costs exactly zero.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from aiogram import Bot
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+
+from oppfilter import matcher, notifier, ranker
+from oppfilter.db import session_scope
+from oppfilter.models import User
+
+log = logging.getLogger(__name__)
+
+
+def _local_now(user: User) -> datetime:
+    try:
+        return datetime.now(ZoneInfo(user.tz))
+    except (ZoneInfoNotFoundError, ValueError):
+        return datetime.now(ZoneInfo("Europe/Kyiv"))
+
+
+async def run_digests(bot: Bot) -> int:
+    """
+    Send digests to every user whose local digest hour is now.
+
+    Returns the number of users served.
+    """
+    served = 0
+    async with session_scope() as session:
+        candidates = await matcher.entitled_users(session)
+        if not candidates:
+            return 0
+
+        for user, profile in candidates:
+            local = _local_now(user)
+            if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
+                user, local
+            ):
+                continue
+
+            rows = await matcher.shortlist(session, user, profile)
+            if not rows:
+                # Nothing to say. Staying silent is correct -- a daily "no
+                # matches today" message trains people to mute the bot.
+                continue
+
+            ranked = await ranker.rank(session, profile, rows)
+            if not ranked:
+                continue
+
+            await notifier.send_digest(bot, session, user, ranked, local.hour)
+            served += 1
+
+    if served:
+        log.info("run_digests: served %d user(s)", served)
+    return served
+
+
+async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
+    """
+    On-demand "what did I miss in the last N days".
+
+    Reuses the same matcher and ranker over analyses that already exist, so
+    the extraction cost is zero -- persisting PostAnalysis is precisely what
+    buys this. The only spend is one ranker call.
+    """
+    async with session_scope() as session:
+        # selectinload, not a lazy `user.profile`: under async SQLAlchemy a
+        # lazy relationship access outside the loading context raises
+        # MissingGreenlet rather than quietly issuing a second query.
+        user = await session.scalar(
+            select(User).options(selectinload(User.profile)).where(User.id == user_id)
+        )
+        if user is None or user.profile is None:
+            return 0
+        if not user.is_entitled(datetime.now(timezone.utc)):
+            return 0
+
+        rows = await matcher.shortlist(
+            session, user, user.profile, since_days=days, limit=12
+        )
+        if not rows:
+            return 0
+
+        ranked = await ranker.rank(session, user.profile, rows)
+        if not ranked:
+            return 0
+
+        user.last_backfill_at = datetime.now(timezone.utc)
+        return await notifier.send_digest(bot, session, user, ranked)
