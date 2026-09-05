@@ -51,4 +51,4 @@ jobs:
         run: alembic upgrade head
 
       - name: Run tests
-        run: pytest -q
+        run: python -m pytest -q
