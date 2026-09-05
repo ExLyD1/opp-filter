@@ -5,7 +5,7 @@ Carries over the prototype's channel list and, crucially, its state.json
 cursors -- so the first collection pass picks up where the daily script left
 off instead of re-reading (and re-paying to analyse) months of backlog.
 
-Idempotent: safe to re-run after adding handles to channels.py.
+Idempotent: safe to re-run after adding handles to prototype/channels.py.
 
     docker compose run --rm worker python -m scripts.seed
 """
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import sys
 from pathlib import Path
 
 from sqlalchemy import select
@@ -27,14 +26,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _prototype_channels() -> list[str]:
-    """Channel handles from the prototype's channels.py, if it is still there."""
-    sys.path.insert(0, str(ROOT))
+    """Channel handles from prototype/channels.py, if it is still there."""
     try:
-        from channels import CHANNELS  # type: ignore[import-not-found]
+        from prototype.channels import CHANNELS
 
         return list(CHANNELS)
     except ImportError:
-        print("! channels.py not found -- seeding taxonomy only")
+        print("! prototype/channels.py not found -- seeding taxonomy only")
         return []
 
 
@@ -79,9 +77,7 @@ async def seed_channels() -> None:
         return
 
     async with session_scope() as session:
-        known = set(
-            (await session.execute(select(Channel.tg_handle))).scalars()
-        )
+        known = set((await session.execute(select(Channel.tg_handle))).scalars())
         added = 0
         for handle in handles:
             if handle in known:

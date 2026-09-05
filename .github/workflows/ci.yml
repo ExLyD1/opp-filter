@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: oppfilter
+          POSTGRES_PASSWORD: oppfilter_dev
+          POSTGRES_DB: oppfilter_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U oppfilter"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://oppfilter:oppfilter_dev@localhost:5432/oppfilter_test
+      BOT_TOKEN: "123456:ci-placeholder"
+      TG_API_ID: "0"
+      TG_API_HASH: "ci-placeholder"
+      ANTHROPIC_API_KEY: "ci-placeholder"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .
+
+      - name: Apply migrations
+        run: alembic upgrade head
+
+      - name: Run tests
+        run: pytest -q

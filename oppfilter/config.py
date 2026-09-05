@@ -16,26 +16,26 @@ class Settings(BaseSettings):
         env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
 
-    # --- Telegram: the bot that talks to users (Bot API, ToS-clean) ---
+    # Telegram: the bot that talks to users (Bot API, ToS-clean)
     bot_token: str
 
-    # --- Telegram: the dedicated monitoring account (MTProto) ---
+    # Telegram: the dedicated monitoring account (MTProto)
     # NOT the founder's personal account. A ban here breaks the product; a ban
     # on a personal account locks the founder out of their own Telegram.
     tg_api_id: int
     tg_api_hash: str
     session_path: str = "/app/sessions/monitor"
 
-    # --- Anthropic ---
+    # Anthropic
     anthropic_api_key: str
     model: str = "claude-haiku-4-5"
 
-    # --- Database ---
+    # Database
     database_url: str = (
         "postgresql+asyncpg://oppfilter:oppfilter_dev@localhost:5434/oppfilter"
     )
 
-    # --- Admin ---
+    # Admin
     # Telegram user ids allowed to run admin commands (comma-separated).
     admin_ids: str = ""
 

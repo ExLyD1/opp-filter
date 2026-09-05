@@ -16,19 +16,19 @@ from oppfilter.notifier import digest_header, escape_html, render_card
 
 
 def _analysis(**kw) -> PostAnalysis:
-    defaults = dict(
-        post_id=1,
-        is_opportunity=True,
-        title="Онлайн-стажування бізнес-асистента",
-        kind="Стажування",
-        age_min=16,
-        age_max=25,
-        deadline=date(2026, 9, 1),
-        format="online",
-        description_uk="Стажування для тих, хто хоче спробувати себе в бізнесі.",
-        model="test",
-        topic_tags=["startups"],
-    )
+    defaults = {
+        "post_id": 1,
+        "is_opportunity": True,
+        "title": "Онлайн-стажування бізнес-асистента",
+        "kind": "Стажування",
+        "age_min": 16,
+        "age_max": 25,
+        "deadline": date(2026, 9, 1),
+        "format": "online",
+        "description_uk": "Стажування для тих, хто хоче спробувати себе в бізнесі.",
+        "model": "test",
+        "topic_tags": ["startups"],
+    }
     defaults.update(kw)
     return PostAnalysis(**defaults)
 

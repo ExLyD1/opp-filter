@@ -18,16 +18,21 @@ Budget: ~1,900 input + ~150 output tokens => about $0.0027/user/day.
 from __future__ import annotations
 
 import logging
+from typing import NamedTuple
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter import llm
-from oppfilter.config import get_settings
-from oppfilter.models import Channel, Post, PostAnalysis, UserProfile
+from oppfilter.models import Candidate, UserProfile
 from oppfilter.taxonomy import label
 
 log = logging.getLogger(__name__)
-_settings = get_settings()
+
+
+class Ranked(NamedTuple):
+    candidate: Candidate
+    why: str | None
+
 
 SYSTEM_PROMPT = """You are a personal curator for a youth opportunities service.
 
@@ -105,7 +110,7 @@ def profile_block(profile: UserProfile) -> str:
     return "\n".join(bits)
 
 
-def _candidate_block(rows: list[tuple[Post, PostAnalysis, Channel]]) -> str:
+def _candidate_block(rows: list[Candidate]) -> str:
     """Shortlisted items, as summaries. Raw post text never appears here."""
     out = []
     for n, (_post, analysis, _channel) in enumerate(rows, start=1):
@@ -131,8 +136,8 @@ def _candidate_block(rows: list[tuple[Post, PostAnalysis, Channel]]) -> str:
 async def rank(
     session: AsyncSession,
     profile: UserProfile,
-    rows: list[tuple[Post, PostAnalysis, Channel]],
-) -> list[tuple[tuple[Post, PostAnalysis, Channel], str | None]]:
+    rows: list[Candidate],
+) -> list[Ranked]:
     """
     Filter and annotate a shortlist.
 
@@ -149,43 +154,31 @@ async def rank(
         f"SHORTLIST ({len(rows)} items):\n{_candidate_block(rows)}"
     )
 
-    try:
-        response = await llm.client.messages.create(
-            model=_settings.model,
-            max_tokens=80 * len(rows) + 200,
-            system=[
-                {
-                    "type": "text",
-                    "text": SYSTEM_PROMPT,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            messages=[{"role": "user", "content": user_content}],
-        )
-    except Exception:
-        log.exception("ranker call failed -- keeping the whole shortlist")
-        return [(row, None) for row in rows]
-
-    await llm.record_usage(session, "rank", response.usage, items=1)
+    response = await llm.complete(
+        session,
+        stage="rank",
+        system=SYSTEM_PROMPT,
+        content=user_content,
+        max_tokens=80 * len(rows) + 200,
+    )
+    if response is None:
+        log.warning("ranker call unavailable -- keeping the whole shortlist")
+        return [Ranked(row, None) for row in rows]
 
     data = llm.parse_json_array(llm.text_of(response))
     if data is None:
         log.warning("unparseable ranker response -- keeping the whole shortlist")
-        return [(row, None) for row in rows]
+        return [Ranked(row, None) for row in rows]
 
-    verdicts: dict[int, dict] = {}
-    for entry in data:
-        if isinstance(entry, dict):
-            idx = llm.clean_int(entry.get("i"), 1, len(rows))
-            if idx is not None:
-                verdicts.setdefault(idx, entry)
+    verdicts = llm.index_by_i(data, len(rows))
 
     kept = []
     for n, row in enumerate(rows, start=1):
         verdict = verdicts.get(n)
         # An item the model said nothing about is kept, per fail-open.
         if verdict is None or verdict.get("keep", True):
-            kept.append((row, llm.clean_str(verdict.get("why") if verdict else None, 200)))
+            why = llm.clean_str(verdict.get("why") if verdict else None, 200)
+            kept.append(Ranked(row, why))
 
     log.info("ranker kept %d/%d", len(kept), len(rows))
     return kept

@@ -12,7 +12,7 @@ or a user with nothing new, costs exactly zero.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 
 from oppfilter import matcher, notifier, ranker
 from oppfilter.db import session_scope
-from oppfilter.models import User
+from oppfilter.models import User, UserProfile
 
 log = logging.getLogger(__name__)
 
@@ -29,8 +29,32 @@ log = logging.getLogger(__name__)
 def _local_now(user: User) -> datetime:
     try:
         return datetime.now(ZoneInfo(user.tz))
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
         return datetime.now(ZoneInfo("Europe/Kyiv"))
+
+
+async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int) -> bool:
+    """
+    One user's digest, in its own transaction.
+
+    Kept separate from run_digests's loop on purpose: a shared transaction
+    across every user would mean one user's failure rolls back the Match rows
+    already committed for users served earlier in the same pass -- but their
+    cards are already on Telegram, so the next run would resend them.
+    """
+    async with session_scope() as session:
+        rows = await matcher.shortlist(session, user, profile)
+        if not rows:
+            # Nothing to say. Staying silent is correct -- a daily "no
+            # matches today" message trains people to mute the bot.
+            return False
+
+        ranked = await ranker.rank(session, profile, rows)
+        if not ranked:
+            return False
+
+        await notifier.send_digest(bot, session, user, ranked, hour)
+    return True
 
 
 async def run_digests(bot: Bot) -> int:
@@ -42,28 +66,20 @@ async def run_digests(bot: Bot) -> int:
     served = 0
     async with session_scope() as session:
         candidates = await matcher.entitled_users(session)
-        if not candidates:
-            return 0
+    if not candidates:
+        return 0
 
-        for user, profile in candidates:
-            local = _local_now(user)
-            if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
-                user, local
-            ):
-                continue
-
-            rows = await matcher.shortlist(session, user, profile)
-            if not rows:
-                # Nothing to say. Staying silent is correct -- a daily "no
-                # matches today" message trains people to mute the bot.
-                continue
-
-            ranked = await ranker.rank(session, profile, rows)
-            if not ranked:
-                continue
-
-            await notifier.send_digest(bot, session, user, ranked, local.hour)
-            served += 1
+    for user, profile in candidates:
+        local = _local_now(user)
+        if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
+            user, local
+        ):
+            continue
+        try:
+            if await _send_one_digest(bot, user, profile, local.hour):
+                served += 1
+        except Exception:
+            log.exception("digest failed for user_id=%s", user.id)
 
     if served:
         log.info("run_digests: served %d user(s)", served)
@@ -87,7 +103,7 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         )
         if user is None or user.profile is None:
             return 0
-        if not user.is_entitled(datetime.now(timezone.utc)):
+        if not user.is_entitled(datetime.now(UTC)):
             return 0
 
         rows = await matcher.shortlist(
@@ -100,5 +116,5 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         if not ranked:
             return 0
 
-        user.last_backfill_at = datetime.now(timezone.utc)
+        user.last_backfill_at = datetime.now(UTC)
         return await notifier.send_digest(bot, session, user, ranked)

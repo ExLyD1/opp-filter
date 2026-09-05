@@ -3,7 +3,7 @@ Notifier: sends DMs via your own Telegram bot's HTTP API
 (https://api.telegram.org/bot<TOKEN>/sendMessage) to your numeric user ID.
 """
 
-from typing import Union
+from __future__ import annotations
 
 import requests
 
@@ -11,7 +11,7 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 REQUEST_TIMEOUT_SECONDS = 15
 
 
-def _send_message(bot_token: str, user_id: Union[str, int], text: str) -> bool:
+def _send_message(bot_token: str, user_id: str | int, text: str) -> bool:
     """
     Low-level sendMessage wrapper. Returns True on success, False on failure
     (never raises -- caller decides how to log/handle).
@@ -26,7 +26,9 @@ def _send_message(bot_token: str, user_id: Union[str, int], text: str) -> bool:
     try:
         resp = requests.post(url, json=payload, timeout=REQUEST_TIMEOUT_SECONDS)
         if resp.status_code != 200:
-            print(f"[notifier] WARNING: sendMessage failed ({resp.status_code}): {resp.text[:300]}")
+            print(
+                f"[notifier] WARNING: sendMessage failed ({resp.status_code}): {resp.text[:300]}"
+            )
             return False
         return True
     except requests.RequestException as e:
@@ -35,11 +37,7 @@ def _send_message(bot_token: str, user_id: Union[str, int], text: str) -> bool:
 
 
 def _escape_html(text: str) -> str:
-    return (
-        text.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-    )
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 VERDICT_EMOJI = {
@@ -109,14 +107,14 @@ def format_opportunity_message(
         lines.append(_escape_html(description))
 
     lines.append("")  # blank line before the link
-    lines.append(f"🔗 <a href=\"{link}\">{_escape_html(channel)}</a>")
+    lines.append(f'🔗 <a href="{link}">{_escape_html(channel)}</a>')
 
     return "\n".join(lines)
 
 
 def send_opportunity(
     bot_token: str,
-    user_id: Union[str, int],
+    user_id: str | int,
     channel: str,
     message_id: int,
     verdict: str,
@@ -144,7 +142,9 @@ def send_opportunity(
     return _send_message(bot_token, user_id, formatted)
 
 
-def send_daily_summary(bot_token: str, user_id: Union[str, int], checked: int, forwarded: int) -> bool:
+def send_daily_summary(
+    bot_token: str, user_id: str | int, checked: int, forwarded: int
+) -> bool:
     """Sends the end-of-run summary DM."""
     text = f"opp-filter daily run: checked {checked}, forwarded {forwarded}."
     return _send_message(bot_token, user_id, text)

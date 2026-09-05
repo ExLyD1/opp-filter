@@ -16,8 +16,11 @@ services:
       - ./sessions:/app/sessions
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini:ro
-      # The prototype's channel list and cursors, read by scripts/seed.py to
-      # carry the 11 existing channels (and their last-seen message ids) into
-      # the database. Read-only: the new stack must never write to them.
-      - ./channels.py:/app/channels.py:ro
+      - ./pyproject.toml:/app/pyproject.toml:ro
+      - ./requirements-dev.txt:/app/requirements-dev.txt:ro
+      # The prototype: not part of the deployed app, mounted only so
+      # `make lint`/`make test` can see it and scripts/seed.py can read its
+      # channel list and cursors to carry them into the database. Read-only --
+      # the new stack must never write to prototype/'s files.
+      - ./prototype:/app/prototype:ro
       - ./state.json:/app/state.json:ro

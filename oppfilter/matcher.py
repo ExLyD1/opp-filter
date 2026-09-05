@@ -15,13 +15,15 @@ every post that states an age requirement rather than being shown it anyway.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter.config import get_settings
 from oppfilter.models import (
+    SUBSCRIBED,
+    Candidate,
     Channel,
     Match,
     Post,
@@ -42,7 +44,7 @@ async def shortlist(
     *,
     since_days: int = 2,
     limit: int | None = None,
-) -> list[tuple[Post, PostAnalysis, Channel]]:
+) -> list[Candidate]:
     """
     Candidate posts for one user, newest first.
 
@@ -50,21 +52,25 @@ async def shortlist(
     missed run without gaps. The on-demand backfill passes 7 or 14.
     """
     limit = limit or _settings.shortlist_size
-    today = datetime.now(timezone.utc).date()
-    cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
-    age = profile.age_on(today)
+    today = datetime.now(UTC).date()
+    cutoff = datetime.now(UTC) - timedelta(days=since_days)
+    age_range = profile.age_range_on(today)
 
-    # --- the hard age gate -------------------------------------------------
-    if age is None:
-        # No birth year: only posts that state no age requirement at all.
+    # the hard age gate
+    if age_range is None:
+        # No birth date/year at all: only posts that state no age requirement.
         age_ok = and_(PostAnalysis.age_min.is_(None), PostAnalysis.age_max.is_(None))
     else:
+        # A range, not a point, when only birth_year is known -- the post's
+        # bounds must hold for the whole range or the ambiguous end is let
+        # through, which is exactly what "fails closed" rules out.
+        age_lo, age_hi = age_range
         age_ok = and_(
-            or_(PostAnalysis.age_min.is_(None), PostAnalysis.age_min <= age),
-            or_(PostAnalysis.age_max.is_(None), PostAnalysis.age_max >= age),
+            or_(PostAnalysis.age_min.is_(None), PostAnalysis.age_min <= age_lo),
+            or_(PostAnalysis.age_max.is_(None), PostAnalysis.age_max >= age_hi),
         )
 
-    # --- format preference -------------------------------------------------
+    # format preference
     if profile.format_preference == "any":
         format_ok = True
     else:
@@ -89,7 +95,7 @@ async def shortlist(
             and_(
                 UserChannel.channel_id == Post.channel_id,
                 UserChannel.user_id == user.id,
-                UserChannel.status == "active",
+                UserChannel.status == SUBSCRIBED,
             ),
         )
         .where(
@@ -111,7 +117,7 @@ async def shortlist(
         .limit(limit)
     )
 
-    return list((await session.execute(stmt)).all())
+    return [Candidate(*row) for row in (await session.execute(stmt)).all()]
 
 
 async def entitled_users(session: AsyncSession) -> list[tuple[User, UserProfile]]:
@@ -122,7 +128,7 @@ async def entitled_users(session: AsyncSession) -> list[tuple[User, UserProfile]
     subscription costs exactly nothing per day. Their channels and profile
     stay intact -- resubscribing is a status flip, not a re-onboarding.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     rows = await session.execute(
         select(User, UserProfile)
         .join(UserProfile, UserProfile.user_id == User.id)

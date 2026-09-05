@@ -21,7 +21,7 @@ each batch is locked for 21 days after it is earned.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -33,13 +33,13 @@ from aiogram.types import (
     Message,
     PreCheckoutQuery,
 )
-from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oppfilter import texts
 from oppfilter.bot.common import get_user, main_kb
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
-from oppfilter.models import ACTIVE, Payment, User
+from oppfilter.models import ACTIVE, EXPIRED, Payment, User
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -77,25 +77,20 @@ def billing_keyboard() -> InlineKeyboardMarkup:
 
 
 async def show_billing(message: Message, user: User) -> None:
-    until = _fmt(
-        user.trial_ends_at
-        if user.subscription_status == "trial"
-        else await _current_period_end(user)
-    )
+    now = datetime.now(UTC)
+    if user.subscription_status == "trial":
+        status, until = "trial", user.trial_ends_at
+    elif user.subscription_status == ACTIVE and (
+        user.subscription_until is None or user.subscription_until <= now
+    ):
+        status, until = EXPIRED, None
+    else:
+        status, until = user.subscription_status, user.subscription_until
+
     await message.answer(
-        texts.billing_offer(user.subscription_status, until),
+        texts.billing_offer(status, _fmt(until)),
         reply_markup=billing_keyboard(),
     )
-
-
-async def _current_period_end(user: User) -> datetime | None:
-    async with session_scope() as session:
-        return await session.scalar(
-            select(Payment.period_end)
-            .where(Payment.user_id == user.id, Payment.is_refunded.is_(False))
-            .order_by(Payment.period_end.desc())
-            .limit(1)
-        )
 
 
 @router.callback_query(F.data.startswith("buy:"))
@@ -148,36 +143,25 @@ async def on_paid(message: Message) -> None:
     payment = message.successful_payment
     plan = (payment.invoice_payload or "").removeprefix("plan:")
     _title, _stars, days, _recurring = PLANS.get(plan, PLANS["month"])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
         if user is None:
             return
 
-        existing = await session.scalar(
-            select(Payment).where(
-                Payment.telegram_payment_charge_id
-                == payment.telegram_payment_charge_id
-            )
-        )
-        if existing is not None:
-            log.info("duplicate charge %s ignored", payment.telegram_payment_charge_id)
-            return
-
         # Extend from the current period end when it is still in the future,
         # so paying early adds time instead of throwing it away.
-        current_end = await session.scalar(
-            select(Payment.period_end)
-            .where(Payment.user_id == user.id, Payment.is_refunded.is_(False))
-            .order_by(Payment.period_end.desc())
-            .limit(1)
-        )
+        current_end = user.subscription_until
         start = current_end if current_end and current_end > now else now
         end = start + timedelta(days=days)
 
-        session.add(
-            Payment(
+        # ON CONFLICT DO NOTHING, not a check-then-insert: Telegram redelivers
+        # successful_payment on retry, and two concurrent deliveries of the
+        # same charge must not both pass a SELECT and both extend the period.
+        result = await session.execute(
+            pg_insert(Payment)
+            .values(
                 user_id=user.id,
                 plan=plan,
                 stars=payment.total_amount,
@@ -185,8 +169,16 @@ async def on_paid(message: Message) -> None:
                 period_end=end,
                 telegram_payment_charge_id=payment.telegram_payment_charge_id,
             )
+            .on_conflict_do_nothing(index_elements=["telegram_payment_charge_id"])
+            .returning(Payment.id)
         )
+        if result.first() is None:
+            log.info("duplicate charge %s ignored", payment.telegram_payment_charge_id)
+            await message.answer(texts.payment_ok(_fmt(user.subscription_until) or ""))
+            return
+
         user.subscription_status = ACTIVE
+        user.subscription_until = end
 
     await message.answer(texts.payment_ok(end.strftime("%d.%m.%Y")))
     await message.answer(texts.MENU_TITLE, reply_markup=main_kb())

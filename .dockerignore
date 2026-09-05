@@ -1,0 +1,14 @@
+.git/
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+.env
+sessions/
+*.session
+*.session-journal
+
+run.log
+state.json
+.claude/

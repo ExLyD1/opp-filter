@@ -22,7 +22,7 @@ ceiling or to fail over if one is banned.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, or_, select
 from telethon import TelegramClient
@@ -42,6 +42,7 @@ from oppfilter.models import (
     MONITORED,
     MTPROTO,
     PENDING_JOIN,
+    PENDING_RESOLVE,
     Channel,
     ChannelJoinLog,
     Post,
@@ -49,6 +50,10 @@ from oppfilter.models import (
 
 log = logging.getLogger(__name__)
 _settings = get_settings()
+
+# Resolved per sweep, not all at once: a burst of user-added handles
+# shouldn't turn one collector pass into a burst of MTProto lookups.
+MAX_RESOLVE_PER_SWEEP = 5
 
 
 def make_client() -> TelegramClient:
@@ -58,14 +63,9 @@ def make_client() -> TelegramClient:
 
 
 async def _record_flood_wait(session, channel: Channel, seconds: int) -> None:
-    channel.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=seconds + 5)
+    channel.backoff_until = datetime.now(UTC) + timedelta(seconds=seconds + 5)
     channel.error = f"FloodWait {seconds}s"
     log.warning("flood wait %ss on %s -- backing off", seconds, channel.tg_handle)
-
-
-# ----------------------------------------------------------------------
-# Joining (rate-limited)
-# ----------------------------------------------------------------------
 
 
 async def drain_join_queue(client: TelegramClient) -> int:
@@ -77,7 +77,7 @@ async def drain_join_queue(client: TelegramClient) -> int:
     here -- a channel added today being live within the hour is fine.
     """
     async with session_scope() as session:
-        since = datetime.now(timezone.utc) - timedelta(days=1)
+        since = datetime.now(UTC) - timedelta(days=1)
         joins_today = await session.scalar(
             select(func.count(ChannelJoinLog.id)).where(
                 ChannelJoinLog.joined_at >= since, ChannelJoinLog.ok.is_(True)
@@ -88,7 +88,7 @@ async def drain_join_queue(client: TelegramClient) -> int:
             return 0
 
         last = await session.scalar(select(func.max(ChannelJoinLog.joined_at)))
-        if last and (datetime.now(timezone.utc) - last).total_seconds() < (
+        if last and (datetime.now(UTC) - last).total_seconds() < (
             _settings.seconds_between_joins
         ):
             return 0
@@ -142,9 +142,53 @@ async def drain_join_queue(client: TelegramClient) -> int:
         return 1
 
 
-# ----------------------------------------------------------------------
-# Reading
-# ----------------------------------------------------------------------
+async def resolve_pending_channels(client: TelegramClient) -> int:
+    """
+    Verify handles users have typed into the bot and start monitoring them.
+
+    The bot itself never touches MTProto -- see bot/channels.py. It only
+    records the handle; this is where it actually becomes a channel we read,
+    so that exactly one process ever opens the monitoring session.
+    """
+    resolved = 0
+    async with session_scope() as session:
+        pending = list(
+            (
+                await session.execute(
+                    select(Channel)
+                    .where(Channel.status == PENDING_RESOLVE)
+                    .order_by(Channel.created_at)
+                    .limit(MAX_RESOLVE_PER_SWEEP)
+                )
+            ).scalars()
+        )
+
+        for channel in pending:
+            try:
+                entity = await client.get_entity(channel.tg_handle)
+            except FloodWaitError as e:
+                await _record_flood_wait(session, channel, e.seconds)
+                continue
+            except (ChannelPrivateError, ValueError, RPCError) as e:
+                channel.status = FAILED
+                channel.error = f"{type(e).__name__}: {e}"
+                log.info("cannot resolve %s: %s", channel.tg_handle, e)
+                continue
+
+            if not getattr(entity, "broadcast", False):
+                # A group, a user, or a bot -- not a channel.
+                channel.status = FAILED
+                channel.error = "not a broadcast channel"
+                continue
+
+            channel.status = MONITORED
+            channel.tg_channel_id = getattr(entity, "id", None)
+            channel.title = getattr(entity, "title", None)
+            channel.error = None
+            resolved += 1
+            log.info("resolved %s", channel.tg_handle)
+
+    return resolved
 
 
 async def collect(client: TelegramClient) -> int:
@@ -156,7 +200,7 @@ async def collect(client: TelegramClient) -> int:
     dedup is enforced by the database, not by hoping the cursor is right.
     """
     stored = 0
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     async with session_scope() as session:
         channels = list(
@@ -212,14 +256,17 @@ async def collect(client: TelegramClient) -> int:
                 continue
 
             if batch:
-                # Insert per channel so one channel's constraint violation
-                # cannot roll back another's posts.
-                session.add_all(batch)
+                # A SAVEPOINT per channel, not session.rollback(): rolling
+                # back the whole session here would also discard every
+                # earlier channel's posts and cursor update in this sweep,
+                # and expire the ORM objects underneath the loop still to
+                # run. begin_nested() undoes only this channel's insert.
                 try:
-                    await session.flush()
+                    async with session.begin_nested():
+                        session.add_all(batch)
+                        await session.flush()
                     stored += len(batch)
                 except Exception:
-                    await session.rollback()
                     log.exception("could not store posts for %s", channel.tg_handle)
                     continue
 
@@ -246,6 +293,7 @@ async def run_collection() -> int:
             )
             return 0
         await drain_join_queue(client)
+        await resolve_pending_channels(client)
         return await collect(client)
     finally:
         await client.disconnect()

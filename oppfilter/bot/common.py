@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from oppfilter import texts
 from oppfilter.models import User
+
+TELEGRAM_MESSAGE_LIMIT = 4096
 
 
 async def get_user(session: AsyncSession, telegram_id: int) -> User | None:
@@ -54,4 +56,22 @@ def main_kb() -> ReplyKeyboardMarkup:
 
 
 def is_entitled(user: User) -> bool:
-    return user.is_entitled(datetime.now(timezone.utc))
+    return user.is_entitled(datetime.now(UTC))
+
+
+async def send_long(message: Message, text: str) -> None:
+    """
+    Send text that may exceed Telegram's 4096-character cap.
+
+    Splits on the nearest paragraph boundary before the cap rather than
+    mid-word, so a rich profile or description reads as two messages instead
+    of failing outright.
+    """
+    if len(text) <= TELEGRAM_MESSAGE_LIMIT - 96:
+        await message.answer(text)
+        return
+    cut = text.rfind("\n\n", 0, TELEGRAM_MESSAGE_LIMIT - 96)
+    if cut <= 0:
+        cut = TELEGRAM_MESSAGE_LIMIT - 96
+    await message.answer(text[:cut])
+    await message.answer(text[cut:].strip())

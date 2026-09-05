@@ -9,7 +9,7 @@ awkward case the spec calls out: a user whose age we do not know.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -26,7 +26,7 @@ from oppfilter.models import (
     UserProfile,
 )
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 THIS_YEAR = NOW.year
 
 
@@ -46,6 +46,7 @@ async def _setup(
     user = User(
         telegram_id=1001,
         subscription_status=ACTIVE,
+        subscription_until=NOW + timedelta(days=30),
         trial_ends_at=NOW + timedelta(days=30),
     )
     session.add(user)
@@ -135,9 +136,7 @@ async def test_unknown_birth_year_fails_closed(session):
 
 async def test_unknown_birth_year_still_sees_age_agnostic_posts(session):
     """...but a post with no age requirement is still fair game."""
-    user, profile, _ = await _setup(
-        session, birth_year=None, interest_tags=["startups"]
-    )
+    user, profile, _ = await _setup(session, birth_year=None, interest_tags=["startups"])
     assert len(await matcher.shortlist(session, user, profile)) == 1
 
 
@@ -214,7 +213,7 @@ async def test_already_matched_post_is_never_resent(session):
 
 
 async def test_non_opportunity_is_excluded(session):
-    user, profile, post = await _setup(
+    user, profile, _post = await _setup(
         session, birth_year=THIS_YEAR - 20, interest_tags=["startups"]
     )
     analysis = await session.get(PostAnalysis, 1)
@@ -230,7 +229,7 @@ async def test_lapsed_user_is_not_billable(session):
     This is what makes a lapsed user cost exactly zero per day rather than
     merely being denied delivery after we already paid to rank for them.
     """
-    user, profile, _ = await _setup(
+    user, _profile, _ = await _setup(
         session, birth_year=THIS_YEAR - 20, interest_tags=["startups"]
     )
     user.subscription_status = "expired"
@@ -240,8 +239,25 @@ async def test_lapsed_user_is_not_billable(session):
     assert await matcher.entitled_users(session) == []
 
 
+async def test_active_status_alone_does_not_entitle_past_paid_period(session):
+    """
+    subscription_status=ACTIVE must not mean "entitled forever".
+
+    Regression: is_entitled() used to return True for ACTIVE regardless of
+    how long ago the paid period actually ended.
+    """
+    user, _profile, _ = await _setup(
+        session, birth_year=THIS_YEAR - 20, interest_tags=["startups"]
+    )
+    user.subscription_status = ACTIVE
+    user.subscription_until = NOW - timedelta(days=1)
+    await session.flush()
+
+    assert await matcher.entitled_users(session) == []
+
+
 async def test_trial_user_is_entitled_until_expiry(session):
-    user, profile, _ = await _setup(
+    user, _profile, _ = await _setup(
         session, birth_year=THIS_YEAR - 20, interest_tags=["startups"]
     )
     user.subscription_status = "trial"
@@ -267,5 +283,5 @@ async def test_trial_user_is_entitled_until_expiry(session):
 )
 def test_quiet_hours(quiet_from, quiet_to, hour, expected):
     user = User(telegram_id=1, quiet_from=quiet_from, quiet_to=quiet_to)
-    at = datetime(2026, 1, 1, hour, tzinfo=timezone.utc)
+    at = datetime(2026, 1, 1, hour, tzinfo=UTC)
     assert matcher.is_quiet_hour(user, at) is expected

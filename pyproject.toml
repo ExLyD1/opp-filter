@@ -1,0 +1,27 @@
+[project]
+name = "oppfilter"
+version = "0.1.0"
+description = "AI-filtered Telegram opportunity digests for youth"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 92
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF"]
+ignore = [
+    "E501",   # line length is a formatter concern, not a lint failure
+    "RUF001", # every user-facing string is Ukrainian; Cyrillic isn't "ambiguous" here
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["F401"]  # test files re-export fixtures/names via star-ish imports
+# Alembic's own autogenerate template, not hand-written code -- left in its
+# generated style rather than reformatted on every revision.
+"migrations/versions/*" = ["UP006", "UP007", "UP035"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["oppfilter"]

@@ -12,16 +12,12 @@ from datetime import date
 
 from oppfilter import taxonomy
 from oppfilter.extractor import _parse_chunk
-from oppfilter.models import Post, estimate_usd
+from oppfilter.models import Post
+from oppfilter.pricing import estimate_usd
 
 
 def _posts(n: int) -> list[Post]:
     return [Post(id=100 + i, channel_id=1, tg_message_id=i, raw_text="x") for i in range(n)]
-
-
-# ----------------------------------------------------------------------
-# Taxonomy
-# ----------------------------------------------------------------------
 
 
 def test_unknown_tags_are_dropped():
@@ -61,11 +57,6 @@ def test_prompt_block_lists_every_slug():
     block = taxonomy.prompt_block()
     for slug in taxonomy.SLUGS:
         assert f"- {slug}:" in block
-
-
-# ----------------------------------------------------------------------
-# Batch response parsing
-# ----------------------------------------------------------------------
 
 
 def test_parses_a_well_formed_response():
@@ -163,11 +154,6 @@ def test_invalid_format_becomes_null():
     assert _parse_chunk(raw, posts)[0].format is None
 
 
-# ----------------------------------------------------------------------
-# Cost accounting
-# ----------------------------------------------------------------------
-
-
 def test_batch_api_is_half_price():
     full = estimate_usd("claude-haiku-4-5", 1_000_000, 0)
     assert full == 1.00
@@ -189,11 +175,6 @@ def test_output_tokens_dominate():
     full_extraction = estimate_usd("claude-haiku-4-5", 400, 250)
     terse_reject = estimate_usd("claude-haiku-4-5", 400, 15)
     assert terse_reject < full_extraction / 2
-
-
-# ----------------------------------------------------------------------
-# Truncated responses (max_tokens hit mid-array)
-# ----------------------------------------------------------------------
 
 
 def test_truncated_response_salvages_complete_items():

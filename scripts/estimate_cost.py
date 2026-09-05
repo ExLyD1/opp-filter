@@ -26,7 +26,8 @@ from oppfilter import llm
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
 from oppfilter.extractor import _parse_chunk, _request_params
-from oppfilter.models import Post, estimate_usd
+from oppfilter.models import Post
+from oppfilter.pricing import estimate_usd
 
 _settings = get_settings()
 
@@ -123,14 +124,16 @@ async def main() -> None:
     print(f"  input:       {tokens_in:>7} ({per_post_in:.0f}/post)")
     print(f"  output:      {tokens_out:>7} ({per_post_out:.0f}/post)")
     print(f"  cache read:  {cache_read:>7}")
-    print(f"  kept:        {len(kept)}/{len(posts)} ({len(kept)/len(posts):.0%})")
+    print(f"  kept:        {len(kept)}/{len(posts)} ({len(kept) / len(posts):.0%})")
 
     print("\n--- cost ---")
     print(f"  this call:            ${usd:.6f}")
     print(f"  per 1,000 posts:      ${per_1000:.2f}   (plan estimate: $1.23)")
-    print(f"  per 1,000, batch API: ${per_1000/2:.2f}   (plan estimate: $0.62)")
-    print(f"  15k posts/month:      ${per_1000 * 15:.2f} standard / "
-          f"${per_1000 * 7.5:.2f} batch")
+    print(f"  per 1,000, batch API: ${per_1000 / 2:.2f}   (plan estimate: $0.62)")
+    print(
+        f"  15k posts/month:      ${per_1000 * 15:.2f} standard / "
+        f"${per_1000 * 7.5:.2f} batch"
+    )
 
     if per_1000 > 1.6:
         print(

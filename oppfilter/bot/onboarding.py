@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import base64
 import logging
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import UTC, date, datetime, timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
@@ -64,8 +65,7 @@ async def start(message: Message, state: FSMContext) -> None:
                 telegram_id=message.from_user.id,
                 lang=(message.from_user.language_code or "uk")[:8],
                 subscription_status=TRIAL,
-                trial_ends_at=datetime.now(timezone.utc)
-                + timedelta(days=_settings.trial_days),
+                trial_ends_at=datetime.now(UTC) + timedelta(days=_settings.trial_days),
             )
             session.add(user)
         elif user.profile is not None:
@@ -77,11 +77,6 @@ async def start(message: Message, state: FSMContext) -> None:
     await message.answer(texts.WELCOME)
     await message.answer(texts.ASK_ABOUT)
     await state.set_state(Onboarding.profile)
-
-
-# ----------------------------------------------------------------------
-# Profile intake
-# ----------------------------------------------------------------------
 
 
 async def _download_pdf(bot: Bot, message: Message) -> str | None:
@@ -129,7 +124,9 @@ async def _build_profile(
         # tuned to nothing.
         if not data or not data.get("interest_tags"):
             await thinking.delete()
-            await message.answer(texts.CV_UNREADABLE if pdf_base64 else texts.PROFILE_FAILED)
+            await message.answer(
+                texts.CV_UNREADABLE if pdf_base64 else texts.PROFILE_FAILED
+            )
             return
 
         profile = user.profile or UserProfile(user_id=user.id)
@@ -139,7 +136,7 @@ async def _build_profile(
 
         birth_year = profile.birth_year
         summary = texts.profile_summary(
-            profile.birth_year, profile.city, profile.interest_tags
+            profile.birth_year, profile.city, profile.interest_tags, profile.birth_date
         )
         has_channels = await session.scalar(
             select(UserChannel.id).where(UserChannel.user_id == user.id).limit(1)
@@ -187,23 +184,41 @@ async def receive_bio(message: Message, state: FSMContext) -> None:
     await _build_profile(message, state, text=text, pdf_base64=None)
 
 
+_BIRTH_DATE_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
+
+
 @router.message(Onboarding.birth_year, F.text)
 async def receive_birth_year(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
-    year = int(raw) if raw.isdigit() and len(raw) == 4 else None
-    current = datetime.now(timezone.utc).year
+    current = datetime.now(UTC).year
+
+    birth_date: date | None = None
+    year: int | None = None
+    match = _BIRTH_DATE_RE.match(raw)
+    if match:
+        day, month, y = (int(g) for g in match.groups())
+        try:
+            birth_date = date(y, month, day)
+        except ValueError:
+            pass
+        else:
+            year = y
+    elif raw.isdigit() and len(raw) == 4:
+        year = int(raw)
+
     if year is None or not (current - 80 <= year <= current - 10):
         await message.answer(texts.BAD_BIRTH_YEAR)
         return
 
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
-        if user and user.profile:
-            user.profile.birth_year = year
+        if user is None or user.profile is None:
+            await state.clear()
+            return
+        user.profile.birth_year = year
+        user.profile.birth_date = birth_date
         has_channels = await session.scalar(
-            select(UserChannel.id)
-            .where(UserChannel.user_id == user.id)
-            .limit(1)
+            select(UserChannel.id).where(UserChannel.user_id == user.id).limit(1)
         )
 
     await state.clear()
@@ -211,11 +226,6 @@ async def receive_birth_year(message: Message, state: FSMContext) -> None:
         await message.answer(texts.CV_UPDATED, reply_markup=main_kb())
     else:
         await finish_setup(message)
-
-
-# ----------------------------------------------------------------------
-# Updating the profile later
-# ----------------------------------------------------------------------
 
 
 @router.message(F.document)
@@ -245,11 +255,6 @@ async def receive_cv_anytime(message: Message, state: FSMContext, bot: Bot) -> N
     )
 
 
-# ----------------------------------------------------------------------
-# Channel pack
-# ----------------------------------------------------------------------
-
-
 async def finish_setup(message: Message) -> None:
     """
     Turn the pack on automatically and hand over the menu.
@@ -267,9 +272,7 @@ async def finish_setup(message: Message) -> None:
         count, _ = await subscribe_to_pack(session, user.id)
 
     await message.answer(texts.pack_activated(count))
-    await message.answer(
-        texts.trial_notice(_settings.trial_days), reply_markup=main_kb()
-    )
+    await message.answer(texts.trial_notice(_settings.trial_days), reply_markup=main_kb())
 
 
 @router.callback_query(F.data == "pack:on")

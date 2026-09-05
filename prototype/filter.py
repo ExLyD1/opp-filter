@@ -24,7 +24,7 @@ from datetime import date
 
 from anthropic import Anthropic
 
-from profile import MY_PROFILE
+from prototype.profile import MY_PROFILE
 
 # Haiku 4.5 is ~3-6x cheaper than Sonnet ($1/$5 per MTok in/out vs $3/$15) and
 # is plenty capable for this task -- it's a straightforward classification
@@ -243,7 +243,7 @@ def judge_eligibility_batch(client: Anthropic, message_texts: list) -> list:
             system=system_prompt,
             messages=[{"role": "user", "content": numbered}],
         )
-    except Exception as e:  # noqa: BLE001 - deliberately broad, caller logs and continues
+    except Exception as e:
         reason = f"API call failed: {e}"
         return [_fallback_verdict(reason) for _ in range(count)]
 

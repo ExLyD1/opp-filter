@@ -11,9 +11,11 @@ channel is already being collected and extracted, so a second subscriber costs
 nothing at all. A genuinely new channel adds only its own posts to the shared
 extraction stream.
 
-Public channels are read WITHOUT joining them, which is why adding one is
-usually instant and carries no ban risk. Only private channels need the
-rate-limited join queue in collector.py.
+The bot itself never opens an MTProto connection. It used to resolve a handle
+here, on the spot -- but that meant a second client on the same monitoring
+session the collector uses, which is exactly the concurrent-client pattern
+that risks a ban (see collector.py). A new handle is recorded as
+PENDING_RESOLVE and the collector's next sweep verifies and promotes it.
 """
 
 from __future__ import annotations
@@ -31,18 +33,28 @@ from aiogram.types import (
     Message,
 )
 from sqlalchemy import func, select
-from telethon.errors import ChannelPrivateError, FloodWaitError, RPCError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter import texts
 from oppfilter.bot.common import get_user, main_kb
-from oppfilter.collector import make_client
 from oppfilter.db import session_scope
-from oppfilter.models import MONITORED, MTPROTO, Channel, UserChannel
+from oppfilter.models import (
+    FAILED,
+    MONITORED,
+    MTPROTO,
+    PENDING_RESOLVE,
+    SUBSCRIBED,
+    Channel,
+    User,
+    UserChannel,
+)
 
 log = logging.getLogger(__name__)
 router = Router()
 
 MAX_OWN_CHANNELS = 30
+
+STATUS_ICON = {PENDING_RESOLVE: "⏳ ", FAILED: "⚠️ "}
 
 # @name, t.me/name, https://t.me/name, or a bare handle on its own line.
 HANDLE_RE = re.compile(
@@ -55,6 +67,80 @@ class AddChannel(StatesGroup):
     waiting = State()
 
 
+class SubscriptionResult:
+    def __init__(self) -> None:
+        self.added: list[str] = []
+        self.pending: list[str] = []
+        self.already: list[str] = []
+        self.failed: list[str] = []
+
+
+async def subscribe_channels(
+    session: AsyncSession, user: User, handles: list[str]
+) -> SubscriptionResult:
+    """
+    Link a user to each handle they gave, creating unresolved channels as
+    needed. Never touches MTProto -- see the module docstring.
+    """
+    result = SubscriptionResult()
+    own_count = (
+        await session.scalar(
+            select(func.count(Channel.id))
+            .join(UserChannel, UserChannel.channel_id == Channel.id)
+            .where(
+                UserChannel.user_id == user.id,
+                Channel.is_shared_pack.is_(False),
+            )
+        )
+        or 0
+    )
+
+    for handle in handles:
+        if own_count >= MAX_OWN_CHANNELS:
+            # A cap, because every added channel is collected and extracted
+            # forever after. One user cannot quietly turn the shared
+            # extraction bill into their own.
+            result.failed.append(f"@{handle} (ліміт {MAX_OWN_CHANNELS})")
+            continue
+
+        channel = await session.scalar(
+            select(Channel).where(Channel.tg_handle.ilike(handle))
+        )
+        if channel is not None and channel.status == FAILED:
+            result.failed.append(f"@{handle}")
+            continue
+
+        if channel is None:
+            channel = Channel(
+                tg_handle=handle,
+                is_shared_pack=False,
+                added_by_user_id=user.id,
+                monitoring_method=MTPROTO,
+                status=PENDING_RESOLVE,
+            )
+            session.add(channel)
+            await session.flush()
+
+        link = await session.scalar(
+            select(UserChannel).where(
+                UserChannel.user_id == user.id,
+                UserChannel.channel_id == channel.id,
+            )
+        )
+        if link is not None:
+            result.already.append(channel.title or f"@{handle}")
+            continue
+
+        session.add(UserChannel(user_id=user.id, channel_id=channel.id))
+        own_count += 1
+        if channel.status == MONITORED:
+            result.added.append(channel.title or f"@{handle}")
+        else:
+            result.pending.append(channel.title or f"@{handle}")
+
+    return result
+
+
 def channels_keyboard(has_pack: bool, has_own: bool) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(text=texts.BTN_ADD_CHANNEL, callback_data="ch:add")]]
     if not has_pack:
@@ -63,11 +149,7 @@ def channels_keyboard(has_pack: bool, has_own: bool) -> InlineKeyboardMarkup:
         )
     if has_own:
         rows.append(
-            [
-                InlineKeyboardButton(
-                    text=texts.BTN_REMOVE_CHANNEL, callback_data="ch:rm"
-                )
-            ]
+            [InlineKeyboardButton(text=texts.BTN_REMOVE_CHANNEL, callback_data="ch:rm")]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -80,19 +162,27 @@ async def render_channels(message: Message, telegram_id: int) -> None:
         rows = list(
             (
                 await session.execute(
-                    select(Channel.title, Channel.tg_handle, Channel.is_shared_pack)
+                    select(
+                        Channel.title,
+                        Channel.tg_handle,
+                        Channel.is_shared_pack,
+                        Channel.status,
+                    )
                     .join(UserChannel, UserChannel.channel_id == Channel.id)
                     .where(
                         UserChannel.user_id == user.id,
-                        UserChannel.status == "active",
+                        UserChannel.status == SUBSCRIBED,
                     )
                     .order_by(Channel.is_shared_pack.desc(), Channel.tg_handle)
                 )
             ).all()
         )
 
-    names = [title or f"@{handle}" for title, handle, _ in rows]
-    pack = sum(1 for *_, is_pack in rows if is_pack)
+    names = [
+        STATUS_ICON.get(status, "") + (title or f"@{handle}")
+        for title, handle, _, status in rows
+    ]
+    pack = sum(1 for *_, is_pack, _ in rows if is_pack)
     own = len(rows) - pack
 
     await message.answer(
@@ -115,119 +205,22 @@ async def ask_for_link(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(AddChannel.waiting, F.text)
 async def add_channels(message: Message, state: FSMContext) -> None:
-    """
-    Resolve each handle against Telegram, then subscribe the user.
-
-    Resolution happens once per handle here rather than being deferred, so the
-    user finds out immediately whether a channel is usable -- a private channel
-    that silently never produces posts is a much worse experience than an
-    upfront "can't read this one".
-    """
     handles = list(dict.fromkeys(HANDLE_RE.findall(message.text or "")))
+    await state.clear()
     if not handles:
-        await message.answer(texts.channels_added([], [], []), reply_markup=main_kb())
-        await state.clear()
+        await message.answer(texts.channels_added([], [], [], []), reply_markup=main_kb())
         return
 
-    await state.clear()
-    status = await message.answer(texts.CHANNEL_CHECKING)
+    async with session_scope() as session:
+        user = await get_user(session, message.from_user.id)
+        if user is None:
+            return
+        result = await subscribe_channels(session, user, handles)
 
-    added: list[str] = []
-    failed: list[str] = []
-    already: list[str] = []
-
-    client = make_client()
-    await client.connect()
-    try:
-        authorized = await client.is_user_authorized()
-
-        async with session_scope() as session:
-            user = await get_user(session, message.from_user.id)
-            if user is None:
-                return
-
-            own_count = (
-                await session.scalar(
-                    select(func.count(Channel.id))
-                    .join(UserChannel, UserChannel.channel_id == Channel.id)
-                    .where(
-                        UserChannel.user_id == user.id,
-                        Channel.is_shared_pack.is_(False),
-                    )
-                )
-                or 0
-            )
-
-            for handle in handles:
-                if own_count >= MAX_OWN_CHANNELS:
-                    # A cap, because every added channel is collected and
-                    # extracted forever after. One user cannot quietly turn
-                    # the shared extraction bill into their own.
-                    failed.append(f"@{handle} (ліміт {MAX_OWN_CHANNELS})")
-                    continue
-
-                channel = await session.scalar(
-                    select(Channel).where(Channel.tg_handle.ilike(handle))
-                )
-
-                if channel is None:
-                    if not authorized:
-                        failed.append(f"@{handle}")
-                        continue
-                    try:
-                        entity = await client.get_entity(handle)
-                    except FloodWaitError as e:
-                        log.warning("flood wait %ss resolving %s", e.seconds, handle)
-                        failed.append(f"@{handle}")
-                        continue
-                    except (ChannelPrivateError, ValueError, RPCError) as e:
-                        log.info("cannot resolve %s: %s", handle, e)
-                        failed.append(f"@{handle}")
-                        continue
-
-                    if not getattr(entity, "broadcast", False):
-                        # A group, a user, or a bot -- not a channel.
-                        failed.append(f"@{handle}")
-                        continue
-
-                    channel = Channel(
-                        tg_handle=handle,
-                        tg_channel_id=getattr(entity, "id", None),
-                        title=getattr(entity, "title", None),
-                        is_shared_pack=False,
-                        added_by_user_id=user.id,
-                        monitoring_method=MTPROTO,
-                        # Public channels are readable without joining, so this
-                        # is live immediately -- no join, no queue, no risk.
-                        status=MONITORED,
-                    )
-                    session.add(channel)
-                    await session.flush()
-
-                link = await session.scalar(
-                    select(UserChannel).where(
-                        UserChannel.user_id == user.id,
-                        UserChannel.channel_id == channel.id,
-                    )
-                )
-                if link is not None:
-                    already.append(channel.title or f"@{handle}")
-                    continue
-
-                session.add(UserChannel(user_id=user.id, channel_id=channel.id))
-                added.append(channel.title or f"@{handle}")
-                own_count += 1
-    finally:
-        await client.disconnect()
-
-    await status.delete()
-    await message.answer(texts.channels_added(added, failed, already))
+    await message.answer(
+        texts.channels_added(result.added, result.pending, result.already, result.failed)
+    )
     await render_channels(message, message.from_user.id)
-
-
-# ----------------------------------------------------------------------
-# Removing
-# ----------------------------------------------------------------------
 
 
 @router.callback_query(F.data == "ch:rm")
@@ -299,5 +292,5 @@ async def remove_channel(callback: CallbackQuery) -> None:
             await session.delete(link)
         name = (channel.title if channel else None) or "канал"
 
-    await callback.message.edit_text(texts.CHANNEL_REMOVED.format(name=name))
+    await callback.message.edit_text(texts.channel_removed(name))
     await callback.answer("✅")

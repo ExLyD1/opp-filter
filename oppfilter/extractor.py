@@ -21,11 +21,12 @@ Two decisions carry the economics:
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta
 
 from anthropic.types.message_create_params import MessageCreateParamsNonStreaming
 from anthropic.types.messages.batch_create_params import Request
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter import llm, taxonomy
 from oppfilter.config import get_settings
@@ -36,6 +37,15 @@ log = logging.getLogger(__name__)
 _settings = get_settings()
 
 MAX_POST_CHARS = 4000  # long posts are ads or digests; the tail adds nothing
+
+# Anthropic's Batches API targets same-day, sometimes-24h turnaround. Past
+# that a batch is stuck rather than merely slow, and its posts must be freed
+# to run again rather than blocking extraction forever.
+BATCH_MAX_AGE = timedelta(hours=30)
+
+IN_PROGRESS = "in_progress"
+DONE = "done"
+FAILED = "failed"
 
 SYSTEM_PROMPT = f"""You extract structured data from Telegram posts for a youth \
 opportunities service. You will be shown several numbered messages. Judge each one \
@@ -92,8 +102,7 @@ array holding exactly one object per message, in order."""
 def _fmt_posts(posts: list[Post]) -> str:
     """Number posts for the prompt. Numbering is 1-based to match "i"."""
     return "\n\n".join(
-        f"MESSAGE {n}:\n{p.raw_text[:MAX_POST_CHARS]}"
-        for n, p in enumerate(posts, start=1)
+        f"MESSAGE {n}:\n{p.raw_text[:MAX_POST_CHARS]}" for n, p in enumerate(posts, start=1)
     )
 
 
@@ -101,16 +110,21 @@ def _user_content(posts: list[Post]) -> str:
     # Today's date lives in the USER turn, never the system prompt: it changes
     # daily, and anything volatile in the cached prefix invalidates the whole
     # cache behind it.
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = datetime.now(UTC).date().isoformat()
     return f"Today's date is {today}.\n\n{_fmt_posts(posts)}"
 
 
+def _max_tokens(n: int) -> int:
+    # Rejects are ~15 tokens, full extractions ~250. Budget for the worst case
+    # where every post in the chunk is a keeper.
+    return 400 * n + 300
+
+
 def _request_params(posts: list[Post]) -> dict:
+    """Batch API request shape -- the Batches endpoint has no llm.complete equivalent."""
     return {
         "model": _settings.model,
-        # Rejects are ~15 tokens, full extractions ~250. Budget for the worst
-        # case where every post in the chunk is a keeper.
-        "max_tokens": 400 * len(posts) + 300,
+        "max_tokens": _max_tokens(len(posts)),
         "system": [
             {
                 "type": "text",
@@ -146,9 +160,7 @@ def _to_analysis(item: dict, post_id: int) -> PostAnalysis:
         starts_at=llm.clean_date(item.get("starts")),
         deadline=llm.clean_date(item.get("deadline")),
         format=(
-            item["fmt"]
-            if item.get("fmt") in ("online", "offline", "hybrid")
-            else None
+            item["fmt"] if item.get("fmt") in ("online", "offline", "hybrid") else None
         ),
         location=llm.clean_str(item.get("loc"), 128),
         # Ages outside 10-99 are a parse artefact, not a real requirement.
@@ -177,24 +189,13 @@ def _parse_chunk(raw_text: str, posts: list[Post]) -> list[PostAnalysis]:
         log.warning("unparseable extraction response: %r", raw_text[:300])
         data = []
 
-    # Trust the model's own "i" index rather than list position -- it is the
-    # thing that ties an object to a message, and it survives the model
-    # dropping or reordering an entry.
-    by_index: dict[int, dict] = {}
-    for entry in data:
-        if not isinstance(entry, dict):
-            continue
-        idx = llm.clean_int(entry.get("i"), 1, len(posts))
-        if idx is not None:
-            by_index.setdefault(idx, entry)
-
+    by_index = llm.index_by_i(data, len(posts))
     missing = len(posts) - len(by_index)
     if missing:
         log.warning("extraction returned %d/%d items", len(by_index), len(posts))
 
     return [
-        _to_analysis(by_index.get(n, {}), post.id)
-        for n, post in enumerate(posts, start=1)
+        _to_analysis(by_index.get(n, {}), post.id) for n, post in enumerate(posts, start=1)
     ]
 
 
@@ -202,11 +203,11 @@ def _chunk(items: list, size: int) -> list[list]:
     return [items[i : i + size] for i in range(0, len(items), size)]
 
 
-async def _pending_posts(session, limit: int) -> list[Post]:
+async def _pending_posts(session: AsyncSession, limit: int) -> list[Post]:
     """Posts with no analysis yet and not already sitting in an open batch."""
     in_flight: set[int] = set()
     batches = await session.execute(
-        select(ExtractionBatch.chunks).where(ExtractionBatch.status == "in_progress")
+        select(ExtractionBatch.chunks).where(ExtractionBatch.status == IN_PROGRESS)
     )
     for (chunks,) in batches:
         for ids in (chunks or {}).values():
@@ -216,40 +217,43 @@ async def _pending_posts(session, limit: int) -> list[Post]:
         select(Post)
         .outerjoin(PostAnalysis, PostAnalysis.post_id == Post.id)
         .where(PostAnalysis.id.is_(None))
-        .order_by(Post.posted_at.desc().nullslast())
-        .limit(limit)
     )
-    posts = list((await session.execute(stmt)).scalars())
-    return [p for p in posts if p.id not in in_flight]
+    if in_flight:
+        # Excluded here, in SQL, not after LIMIT: an in-flight post still has
+        # no PostAnalysis row, so filtering it out post-query would let a full
+        # batch of in-flight ids consume the whole limit and return nothing.
+        stmt = stmt.where(~Post.id.in_(in_flight))
+    stmt = stmt.order_by(Post.posted_at.desc().nullslast()).limit(limit)
 
-
-# ----------------------------------------------------------------------
-# Synchronous path -- for development and for the on-demand backfill
-# ----------------------------------------------------------------------
+    return list((await session.execute(stmt)).scalars())
 
 
 async def extract_now(limit: int = 200) -> int:
     """Extract pending posts with ordinary (non-batch) calls. Returns count."""
     written = 0
     async with session_scope() as session:
-        if not await llm.budget_available(session):
-            return 0
         posts = await _pending_posts(session, limit)
         if not posts:
             return 0
 
         for chunk in _chunk(posts, _settings.extract_batch_size):
-            try:
-                response = await llm.client.messages.create(**_request_params(chunk))
-            except Exception:
-                # One failed chunk must never kill the pass. These posts stay
-                # unanalysed and are simply picked up next time.
-                log.exception("extraction call failed for %d posts", len(chunk))
+            # Checked per chunk, not once before the loop: a long pass must
+            # stop the moment the daily budget is hit, not after it is gone.
+            response = await llm.complete(
+                session,
+                stage="extract",
+                system=SYSTEM_PROMPT,
+                content=_user_content(chunk),
+                max_tokens=_max_tokens(len(chunk)),
+                items=len(chunk),
+            )
+            if response is None:
+                # Budget stop or API failure -- these posts stay unanalysed
+                # and are picked up next time, not counted as written. Kept
+                # as `continue`, not `break`: one bad chunk must never stop
+                # the rest of the pass.
                 continue
 
-            await llm.record_usage(
-                session, "extract", response.usage, items=len(chunk)
-            )
             session.add_all(_parse_chunk(llm.text_of(response), chunk))
             written += len(chunk)
 
@@ -257,10 +261,7 @@ async def extract_now(limit: int = 200) -> int:
     return written
 
 
-# ----------------------------------------------------------------------
-# Batch path -- half price, up to 24h, which is exactly right for a daily
-# digest
-# ----------------------------------------------------------------------
+# Batch path: half price, up to 24h, which is exactly right for a daily digest.
 
 
 async def submit_batch(limit: int = 2000) -> str | None:
@@ -285,7 +286,7 @@ async def submit_batch(limit: int = 2000) -> str | None:
         session.add(
             ExtractionBatch(
                 anthropic_batch_id=batch.id,
-                status="in_progress",
+                status=IN_PROGRESS,
                 chunks={f"chunk-{i}": [p.id for p in c] for i, c in enumerate(chunks)},
             )
         )
@@ -302,13 +303,12 @@ async def collect_batches() -> int:
     custom_id. Keying by position would silently mis-assign analyses to posts.
     """
     written = 0
+    now = datetime.now(UTC)
     async with session_scope() as session:
         open_batches = list(
             (
                 await session.execute(
-                    select(ExtractionBatch).where(
-                        ExtractionBatch.status == "in_progress"
-                    )
+                    select(ExtractionBatch).where(ExtractionBatch.status == IN_PROGRESS)
                 )
             ).scalars()
         )
@@ -322,7 +322,29 @@ async def collect_batches() -> int:
                 log.exception("could not retrieve batch %s", record.anthropic_batch_id)
                 continue
 
+            if status.processing_status in ("canceled", "expired"):
+                # A terminal state that isn't "ended" -- these posts will
+                # never get a result. Freeing the batch lets them be
+                # resubmitted instead of sitting in-flight forever.
+                log.warning(
+                    "batch %s ended as %s -- its posts will be resubmitted",
+                    record.anthropic_batch_id,
+                    status.processing_status,
+                )
+                record.status = FAILED
+                record.completed_at = now
+                continue
+
             if status.processing_status != "ended":
+                if now - record.submitted_at > BATCH_MAX_AGE:
+                    log.warning(
+                        "batch %s stuck at %s for over %s -- freeing its posts",
+                        record.anthropic_batch_id,
+                        status.processing_status,
+                        BATCH_MAX_AGE,
+                    )
+                    record.status = FAILED
+                    record.completed_at = now
                 continue
 
             posts_by_id = {
@@ -330,9 +352,7 @@ async def collect_batches() -> int:
                 for p in (
                     await session.execute(
                         select(Post).where(
-                            Post.id.in_(
-                                [i for ids in record.chunks.values() for i in ids]
-                            )
+                            Post.id.in_([i for ids in record.chunks.values() for i in ids])
                         )
                     )
                 ).scalars()
@@ -366,8 +386,8 @@ async def collect_batches() -> int:
                 session.add_all(_parse_chunk(llm.text_of(message), chunk_posts))
                 written += len(chunk_posts)
 
-            record.status = "done"
-            record.completed_at = datetime.now(timezone.utc)
+            record.status = DONE
+            record.completed_at = now
 
     if written:
         log.info("collect_batches: analysed %d post(s)", written)

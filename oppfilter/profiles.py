@@ -15,16 +15,14 @@ taxonomy.py.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter import llm, taxonomy
-from oppfilter.config import get_settings
 from oppfilter.models import UserProfile
 
 log = logging.getLogger(__name__)
-_settings = get_settings()
 
 SYSTEM_PROMPT = f"""You build a structured profile of a person for a service that \
 filters youth opportunities. You are given what they wrote about themselves, their CV \
@@ -46,7 +44,8 @@ different things -- a first-year with no projects and a founder with a funded st
 both "do startups". Capture what separates them.
 
 Respond with STRICT JSON only -- no markdown fences, no commentary:
-{{"birth_year": <int>|null, "gender": "male"|"female"|null, "city": "..."|null, \
+{{"birth_date": "YYYY-MM-DD"|null, "birth_year": <int>|null, \
+"gender": "male"|"female"|null, "city": "..."|null, \
 "country": "..."|null, "citizenship": "..."|null, "education_level": "..."|null, \
 "career_stage": "..."|null, "current_role": "..."|null, "languages": ["..."], \
 "skills": ["..."], "experience": "..."|null, "achievements": "..."|null, \
@@ -55,6 +54,9 @@ Respond with STRICT JSON only -- no markdown fences, no commentary:
 "summary": "..."}}
 
 Field rules (everything in UKRAINIAN except "skills" and "interest_tags"):
+- "birth_date": a full ISO date, only when a specific day and month are actually \
+stated (a passport number, a CV date of birth, "born on 14 March 2006"). null \
+otherwise -- do NOT construct a date out of an age or a year alone.
 - "birth_year": a four-digit year. If they gave an age instead, convert it using the \
 current year, given below. If neither is stated, null -- do not guess.
 - "education_level": e.g. "школа", "бакалавр 2 курс", "магістр".
@@ -105,7 +107,7 @@ async def parse_profile(
     parsing library -- just the bytes. Returns {} when nothing usable comes
     back, letting the caller fall back to asking questions directly.
     """
-    year = datetime.now(timezone.utc).year
+    year = datetime.now(UTC).year
     content: list[dict] = []
 
     if pdf_base64:
@@ -127,44 +129,21 @@ async def parse_profile(
         }
     )
 
-    try:
-        response = await llm.client.messages.create(
-            model=_settings.model,
-            max_tokens=1200,
-            system=[
-                {
-                    "type": "text",
-                    "text": SYSTEM_PROMPT,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            messages=[{"role": "user", "content": content}],
-        )
-    except Exception:
-        log.exception("profile parse failed")
+    response = await llm.complete(
+        session,
+        stage="profile",
+        system=SYSTEM_PROMPT,
+        content=content,
+        max_tokens=1200,
+    )
+    if response is None:
         return {}
 
-    await llm.record_usage(session, "profile", response.usage, items=1)
-
-    raw = llm.text_of(response).strip()
-    # This prompt returns an object, not an array, so parse_json_array's
-    # array-shaped recovery does not apply.
-    import json
-    import re
-
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not match:
-            log.warning("unparseable profile response: %r", raw[:300])
-            return {}
-        try:
-            data = json.loads(match.group(0))
-        except json.JSONDecodeError:
-            return {}
-
-    return data if isinstance(data, dict) else {}
+    data = llm.parse_json_object(llm.text_of(response))
+    if data is None:
+        log.warning("unparseable profile response: %r", llm.text_of(response)[:300])
+        return {}
+    return data
 
 
 def apply_to_profile(profile: UserProfile, data: dict, raw_text: str) -> None:
@@ -175,11 +154,16 @@ def apply_to_profile(profile: UserProfile, data: dict, raw_text: str) -> None:
     silently exclude the user from every age-restricted opportunity, which is
     the exact failure the age filter exists to prevent.
     """
-    year = datetime.now(timezone.utc).year
-    profile.birth_year = llm.clean_int(data.get("birth_year"), year - 80, year - 10)
-    profile.gender = (
-        data["gender"] if data.get("gender") in ("male", "female") else None
-    )
+    year = datetime.now(UTC).year
+    today = datetime.now(UTC).date()
+    birth_date = llm.clean_date(data.get("birth_date"))
+    if birth_date is not None and not (today.year - 80 <= birth_date.year <= year - 10):
+        birth_date = None  # outside a plausible age range -- same guard as birth_year
+    profile.birth_date = birth_date
+
+    birth_year = llm.clean_int(data.get("birth_year"), year - 80, year - 10)
+    profile.birth_year = birth_year if birth_date is None else birth_date.year
+    profile.gender = data["gender"] if data.get("gender") in ("male", "female") else None
     profile.city = llm.clean_str(data.get("city"), 128)
     profile.country = llm.clean_str(data.get("country"), 64)
     profile.citizenship = llm.clean_str(data.get("citizenship"), 64)

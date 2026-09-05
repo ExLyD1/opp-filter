@@ -19,6 +19,7 @@ summaries (the ranker).
 from __future__ import annotations
 
 from datetime import date, datetime
+from typing import NamedTuple
 
 from sqlalchemy import (
     BigInteger,
@@ -41,10 +42,6 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 class Base(DeclarativeBase):
     pass
 
-
-# ----------------------------------------------------------------------
-# Users
-# ----------------------------------------------------------------------
 
 # users.subscription_status
 TRIAL = "trial"
@@ -76,6 +73,11 @@ class User(Base):
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subscription_status: Mapped[str] = mapped_column(String(16), default=TRIAL)
 
+    # Paid through. Denormalised from the latest payment so entitlement is a
+    # column comparison rather than a per-user query -- entitled_users() runs
+    # this over the whole table on every digest pass.
+    subscription_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # Local hours at which a digest may be sent. Three slots by default --
     # morning, midday, evening. Each firing only costs a ranker call when
     # there is actually something new to rank, so an empty slot is free.
@@ -99,7 +101,7 @@ class User(Base):
         if self.paused:
             return False
         if self.subscription_status == ACTIVE:
-            return True
+            return self.subscription_until is not None and self.subscription_until > now
         if self.subscription_status == TRIAL:
             return self.trial_ends_at is not None and self.trial_ends_at > now
         return False
@@ -115,7 +117,10 @@ class UserProfile(Base):
 
     # birth_year is load-bearing: the age filter is a hard requirement, and a
     # user without it is excluded from every post that states an age range.
+    # birth_date is the exact form, collected when the user gives one; both
+    # are kept because existing rows only have the year -- see age_range_on.
     birth_year: Mapped[int | None] = mapped_column(Integer)
+    birth_date: Mapped[date | None] = mapped_column(Date)
     gender: Mapped[str | None] = mapped_column(String(16))
     city: Mapped[str | None] = mapped_column(String(128))
     country: Mapped[str | None] = mapped_column(String(64))
@@ -130,7 +135,7 @@ class UserProfile(Base):
     # matching free -- see matcher.py.
     interest_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
 
-    # --- The substance a CV carries -------------------------------------
+    # The substance a CV carries
     # Tags say what field someone is in; these say how far along they are and
     # what they have actually done. Two people can share every tag and deserve
     # completely different opportunities -- a first-year with no projects and a
@@ -155,16 +160,25 @@ class UserProfile(Base):
 
     user: Mapped[User] = relationship(back_populates="profile")
 
-    def age_on(self, today: date) -> int | None:
-        """Age in years, or None when birth_year is unknown."""
+    def age_range_on(self, today: date) -> tuple[int, int] | None:
+        """
+        (min, max) plausible age on `today`, or None when nothing is known.
+
+        Exact -- min == max -- when birth_date is known. With only a birth
+        year, the day and month are unknown, so age is genuinely ambiguous by
+        one year: someone born in December reads a year older for eleven
+        months of it. The age gate must hold for the whole range to fail
+        closed rather than let that ambiguity through.
+        """
+        if self.birth_date is not None:
+            years = today.year - self.birth_date.year
+            if (today.month, today.day) < (self.birth_date.month, self.birth_date.day):
+                years -= 1
+            return years, years
         if self.birth_year is None:
             return None
-        return today.year - self.birth_year
-
-
-# ----------------------------------------------------------------------
-# Taxonomy
-# ----------------------------------------------------------------------
+        max_age = today.year - self.birth_year
+        return max_age - 1, max_age
 
 
 class Taxonomy(Base):
@@ -189,18 +203,19 @@ class Taxonomy(Base):
     __table_args__ = (UniqueConstraint("vertical", "version"),)
 
 
-# ----------------------------------------------------------------------
-# Channels
-# ----------------------------------------------------------------------
-
 # channels.monitoring_method
 MTPROTO = "mtproto"  # read via the dedicated monitoring account
 BOT_ADMIN = "bot_admin"  # bot was added as admin by the channel owner
 
 # channels.status
 PENDING_JOIN = "pending_join"  # queued, waiting on the join rate limiter
+PENDING_RESOLVE = "pending_resolve"  # a user gave a handle; not yet verified
 MONITORED = "monitored"
 FAILED = "failed"  # unresolvable, private, or banned
+
+# user_channels.status -- unsubscribing deletes the row rather than
+# transitioning it, so this is the only value ever stored.
+SUBSCRIBED = "active"
 
 
 class Channel(Base):
@@ -211,7 +226,7 @@ class Channel(Base):
     tg_channel_id: Mapped[int | None] = mapped_column(BigInteger)
     title: Mapped[str | None] = mapped_column(String(256))
 
-    is_shared_pack: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_shared_pack: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     added_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
@@ -244,26 +259,17 @@ class UserChannel(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
-    channel_id: Mapped[int] = mapped_column(
-        ForeignKey("channels.id", ondelete="CASCADE")
-    )
-    status: Mapped[str] = mapped_column(String(16), default="active")
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(16), default=SUBSCRIBED)
 
     __table_args__ = (UniqueConstraint("user_id", "channel_id"),)
-
-
-# ----------------------------------------------------------------------
-# Posts and their (single, shared) analysis
-# ----------------------------------------------------------------------
 
 
 class Post(Base):
     __tablename__ = "posts"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    channel_id: Mapped[int] = mapped_column(
-        ForeignKey("channels.id", ondelete="CASCADE")
-    )
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channels.id", ondelete="CASCADE"))
     tg_message_id: Mapped[int] = mapped_column(BigInteger)
     raw_text: Mapped[str] = mapped_column(Text)
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -333,6 +339,14 @@ class PostAnalysis(Base):
     )
 
 
+class Candidate(NamedTuple):
+    """A shortlisted post, threaded through matcher -> ranker -> notifier."""
+
+    post: Post
+    analysis: PostAnalysis
+    channel: Channel
+
+
 class ExtractionBatch(Base):
     """
     An in-flight Message Batches submission.
@@ -382,16 +396,13 @@ class Match(Base):
     )
 
 
-# ----------------------------------------------------------------------
-# Money
-# ----------------------------------------------------------------------
-
-
 class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     plan: Mapped[str] = mapped_column(String(32))
     stars: Mapped[int] = mapped_column(Integer)
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -424,6 +435,10 @@ class AiUsage(Base):
     tokens_in: Mapped[int] = mapped_column(BigInteger, default=0)
     tokens_out: Mapped[int] = mapped_column(BigInteger, default=0)
     cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    # Writing a new cache entry, billed separately from tokens_in at a 25%
+    # premium. Omitting it from usd made spend look lower than it was and let
+    # the daily budget under-trigger.
+    cache_creation_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
     usd: Mapped[float] = mapped_column(Numeric(10, 6), default=0)
 
     __table_args__ = (UniqueConstraint("day", "stage", "model"),)
@@ -447,32 +462,3 @@ class ChannelJoinLog(Base):
     )
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(Text)
-
-
-# Per-million-token prices, used to fill AiUsage.usd. Batch API halves both.
-# Verify against platform.claude.com/docs/en/about-claude/pricing -- these
-# move.
-PRICING_USD_PER_MTOK = {
-    "claude-haiku-4-5": {"in": 1.00, "out": 5.00},
-    "claude-sonnet-5": {"in": 2.00, "out": 10.00},
-    "claude-opus-5": {"in": 5.00, "out": 25.00},
-}
-
-CACHE_READ_DISCOUNT = 0.1  # cached input tokens bill at ~10% of the input rate
-
-
-def estimate_usd(
-    model: str,
-    tokens_in: int,
-    tokens_out: int,
-    cache_read_tokens: int = 0,
-    batch: bool = False,
-) -> float:
-    """Dollar cost of one call. Falls back to Haiku rates for unknown models."""
-    rates = PRICING_USD_PER_MTOK.get(model, PRICING_USD_PER_MTOK["claude-haiku-4-5"])
-    usd = (
-        tokens_in * rates["in"]
-        + cache_read_tokens * rates["in"] * CACHE_READ_DISCOUNT
-        + tokens_out * rates["out"]
-    ) / 1_000_000
-    return usd * 0.5 if batch else usd

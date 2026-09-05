@@ -12,15 +12,16 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 from anthropic import AsyncAnthropic
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from oppfilter.config import get_settings
-from oppfilter.models import AiUsage, estimate_usd
+from oppfilter.models import AiUsage
+from oppfilter.pricing import estimate_usd
 
 log = logging.getLogger(__name__)
 _settings = get_settings()
@@ -28,6 +29,7 @@ _settings = get_settings()
 client = AsyncAnthropic(api_key=_settings.anthropic_api_key)
 
 _ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
+_OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
 
 
 def _salvage_objects(text: str) -> list:
@@ -116,6 +118,52 @@ def parse_json_array(raw_text: str) -> list | None:
     return None
 
 
+def parse_json_object(raw_text: str) -> dict | None:
+    """
+    Pull a JSON object out of a model response.
+
+    Same tolerance as parse_json_array (fences, prose around it), but no
+    truncation salvage -- a cut-off single object has no completed sibling to
+    recover, so returning None and letting the caller fall back is correct.
+    """
+    text = raw_text.strip()
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(data, dict):
+            return data
+
+    match = _OBJECT_RE.search(text)
+    if match:
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+        if isinstance(data, dict):
+            return data
+    return None
+
+
+def index_by_i(data: list, n: int) -> dict[int, dict]:
+    """
+    Map a parsed JSON array back onto n numbered items by each entry's "i".
+
+    Trusts the model's own index rather than list position: it is the field
+    that ties a result to its input, and it survives the model dropping or
+    reordering an entry.
+    """
+    by_index: dict[int, dict] = {}
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        idx = clean_int(entry.get("i"), 1, n)
+        if idx is not None:
+            by_index.setdefault(idx, entry)
+    return by_index
+
+
 def text_of(response) -> str:
     """Concatenate the text blocks of a Message response."""
     return "".join(
@@ -170,10 +218,13 @@ async def record_usage(
     tokens_in = getattr(usage, "input_tokens", 0) or 0
     tokens_out = getattr(usage, "output_tokens", 0) or 0
     cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
-    usd = estimate_usd(model, tokens_in, tokens_out, cache_read, batch=batch)
+    cache_creation = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    usd = estimate_usd(
+        model, tokens_in, tokens_out, cache_read, cache_creation, batch=batch
+    )
 
     stmt = pg_insert(AiUsage).values(
-        day=datetime.now(timezone.utc).date(),
+        day=datetime.now(UTC).date(),
         stage=stage,
         model=model,
         calls=calls,
@@ -181,6 +232,7 @@ async def record_usage(
         tokens_in=tokens_in,
         tokens_out=tokens_out,
         cache_read_tokens=cache_read,
+        cache_creation_tokens=cache_creation,
         usd=usd,
     )
     await session.execute(
@@ -192,6 +244,7 @@ async def record_usage(
                 "tokens_in": AiUsage.tokens_in + tokens_in,
                 "tokens_out": AiUsage.tokens_out + tokens_out,
                 "cache_read_tokens": AiUsage.cache_read_tokens + cache_read,
+                "cache_creation_tokens": AiUsage.cache_creation_tokens + cache_creation,
                 "usd": AiUsage.usd + usd,
             },
         )
@@ -206,10 +259,10 @@ async def record_usage(
 
 async def spent_today(session: AsyncSession) -> float:
     """Total USD recorded across all stages today."""
-    rows = await session.execute(
-        select(AiUsage.usd).where(AiUsage.day == datetime.now(timezone.utc).date())
+    total = await session.scalar(
+        select(func.sum(AiUsage.usd)).where(AiUsage.day == datetime.now(UTC).date())
     )
-    return float(sum(row[0] or 0 for row in rows))
+    return float(total or 0)
 
 
 async def budget_available(session: AsyncSession) -> bool:
@@ -228,3 +281,43 @@ async def budget_available(session: AsyncSession) -> bool:
         )
         return False
     return True
+
+
+async def complete(
+    session: AsyncSession,
+    *,
+    stage: str,
+    system: str,
+    content,
+    max_tokens: int,
+    items: int = 1,
+):
+    """
+    One budgeted, cached, accounted-for Claude call.
+
+    Every caller wants the same shape -- a cached system prompt, usage
+    recorded on success, the daily budget checked first -- and none of it
+    should be re-decided per call site. Returns None on a budget stop or any
+    API failure; callers keep their own fallback (skip, keep-all, empty dict).
+    """
+    if not await budget_available(session):
+        return None
+    try:
+        response = await client.messages.create(
+            model=_settings.model,
+            max_tokens=max_tokens,
+            system=[
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            messages=[{"role": "user", "content": content}],
+        )
+    except Exception:
+        log.exception("stage=%s Claude call failed", stage)
+        return None
+
+    await record_usage(session, stage, response.usage, items=items)
+    return response

@@ -202,15 +202,18 @@ tests/              51 tests
 
 ## The original prototype
 
-The root-level `main.py`, `collector.py`, `filter.py`, `notifier.py`,
-`profile.py`, `channels.py` are the original single-user script: a daily cron
+[`prototype/`](prototype/) holds the original single-user script: a daily cron
 job that reads 11 channels as *you*, judges them against a hardcoded profile,
 and DMs you the survivors.
 
-It still works and is untouched — `scripts/seed.py` reads its `channels.py` and
-`state.json` to carry the channel list **and the per-channel cursors** into the
-new database, so the product picks up where the script left off instead of
-re-reading (and re-paying to analyse) months of backlog.
+It still runs — `scripts/seed.py` reads `prototype/channels.py` and the
+repo-root `state.json` to carry the channel list **and the per-channel
+cursors** into the new database, so the product picks up where the script left
+off instead of re-reading (and re-paying to analyse) months of backlog.
+
+Your actual eligibility profile lives in `prototype/profile_local.py`, which is
+gitignored — see `prototype/profile.py` for the template. `.env`, `run.log`
+and `state.json` still live at the repo root, unchanged.
 
 Run it as before:
 

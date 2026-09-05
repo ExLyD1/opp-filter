@@ -15,31 +15,22 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.escaping import escape_html
 from oppfilter.models import Channel, Match, Post, PostAnalysis, User
+from oppfilter.ranker import Ranked
 
 log = logging.getLogger(__name__)
 
 SECONDS_BETWEEN_MESSAGES = 1.1  # just over the ~1 msg/s per-chat limit
 
 FORMAT_EMOJI = {"online": "🟢 онлайн", "offline": "🟠 офлайн", "hybrid": "🔵 змішаний"}
-
-
-def escape_html(text: str) -> str:
-    """
-    Escape for Telegram's HTML parse mode.
-
-    Everything flowing into a card is untrusted: post text is written by
-    channel owners, and profile-derived text by users. Unescaped `<` in a post
-    would break the message or, worse, inject markup.
-    """
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
@@ -58,7 +49,7 @@ def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
         facts.append(f"📅 до {analysis.deadline.strftime('%d.%m')}")
     elif analysis.starts_at:
         facts.append(f"📅 {analysis.starts_at.strftime('%d.%m')}")
-    if analysis.format:
+    if analysis.format in FORMAT_EMOJI:
         location = f", {analysis.location}" if analysis.location else ""
         facts.append(f"🌍 {FORMAT_EMOJI[analysis.format]}{escape_html(location)}")
     elif analysis.location:
@@ -161,7 +152,7 @@ async def send_digest(
     bot: Bot,
     session: AsyncSession,
     user: User,
-    ranked: list[tuple[tuple[Post, PostAnalysis, Channel], str | None]],
+    ranked: list[Ranked],
     local_hour: int | None = None,
 ) -> int:
     """
@@ -174,10 +165,8 @@ async def send_digest(
     if not ranked:
         return 0
 
-    now = datetime.now(timezone.utc)
-    if not await _send(
-        bot, user.telegram_id, digest_header(len(ranked), local_hour)
-    ):
+    now = datetime.now(UTC)
+    if not await _send(bot, user.telegram_id, digest_header(len(ranked), local_hour)):
         # Could not reach them at all -- don't burn the matches, so a user who
         # unblocks the bot still sees these tomorrow.
         return 0

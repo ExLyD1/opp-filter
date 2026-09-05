@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from aiogram import Bot
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -78,7 +78,7 @@ async def main() -> None:
         minutes=_settings.collect_interval_minutes,
         max_instances=1,
         coalesce=True,
-        next_run_time=datetime.now(timezone.utc),  # sweep at boot, not in 30 min
+        next_run_time=datetime.now(UTC),  # sweep at boot, not in 30 min
         id="collect",
     )
 

@@ -65,12 +65,7 @@ async def main() -> None:
     private: list[str] = []
 
     async with session_scope() as session:
-        existing = {
-            handle: channel
-            for handle, channel in (
-                await session.execute(select(Channel.tg_handle, Channel))
-            ).all()
-        }
+        existing = dict((await session.execute(select(Channel.tg_handle, Channel))).all())
 
         for chat in chats:
             # Groups and supergroups post discussion, not opportunities.

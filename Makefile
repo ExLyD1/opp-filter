@@ -1,4 +1,4 @@
-.PHONY: help build up down logs migrate revision seed login test lint cost psql reset
+.PHONY: help build up down logs migrate revision seed login test lint format cost psql spend reset
 
 DB_URL := postgresql+asyncpg://oppfilter:oppfilter_dev@db:5432/oppfilter
 TEST_DB_URL := postgresql+asyncpg://oppfilter:oppfilter_dev@db:5432/oppfilter_test
@@ -36,10 +36,13 @@ test:  ## Run the test suite
 		-c "SELECT 1 FROM pg_database WHERE datname='oppfilter_test'" | grep -q 1 || \
 		docker compose exec -T db psql -U oppfilter -d postgres -c "CREATE DATABASE oppfilter_test"
 	docker compose run --rm --no-deps -e DATABASE_URL="$(TEST_DB_URL)" worker \
-		sh -c "pip install -q pytest pytest-asyncio && python -m pytest -q"
+		sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"
 
-lint:  ## Check for unused imports and undefined names
-	$(RUN) sh -c "pip install -q ruff && ruff check /app/oppfilter /app/scripts --select F,E9"
+lint:  ## Lint with ruff (see pyproject.toml for the ruleset)
+	$(RUN) sh -c "pip install -q -r requirements-dev.txt && ruff check ."
+
+format:  ## Check formatting with ruff
+	$(RUN) sh -c "pip install -q -r requirements-dev.txt && ruff format --check ."
 
 cost:  ## Measure real extraction cost per 1,000 posts
 	$(RUN) python -m scripts.estimate_cost

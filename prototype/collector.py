@@ -10,11 +10,14 @@ import json
 import os
 from pathlib import Path
 
-from telethon.sync import TelegramClient
 from telethon.errors import RPCError
+from telethon.sync import TelegramClient
 
-STATE_PATH = Path(__file__).parent / "state.json"
-SESSION_NAME = str(Path(__file__).parent / "session")
+# One level up: repo root, where state.json and session.session have always
+# lived -- unchanged by this module moving into the prototype package.
+_ROOT = Path(__file__).resolve().parent.parent
+STATE_PATH = _ROOT / "state.json"
+SESSION_NAME = str(_ROOT / "session")
 
 # Safety cap: don't pull more than this many messages per channel per run,
 # even on the very first run. Prevents a huge backlog dump on first use --
@@ -30,7 +33,7 @@ def load_state() -> dict:
     if not STATE_PATH.exists():
         return {}
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
+        with open(STATE_PATH, encoding="utf-8") as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
         # Corrupt or unreadable state file -- start fresh rather than crash.
@@ -45,7 +48,9 @@ def save_state(state: dict) -> None:
     os.replace(tmp_path, STATE_PATH)
 
 
-def fetch_new_messages(api_id: int, api_hash: str, channels: list[str]) -> tuple[list[dict], dict]:
+def fetch_new_messages(
+    api_id: int, api_hash: str, channels: list[str]
+) -> tuple[list[dict], dict]:
     """
     Connects to Telegram as the user account and fetches new messages
     (those with id > last seen) for each channel in `channels`.

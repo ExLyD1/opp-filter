@@ -9,8 +9,7 @@ raises MissingGreenlet rather than silently issuing a second query).
 from __future__ import annotations
 
 import asyncio
-
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from aiogram import Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -18,22 +17,22 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from oppfilter import digest
 from oppfilter.models import ACTIVE, User, UserProfile
 
-NOW = datetime.now(timezone.utc)
+NOW = datetime.now(UTC)
 
 
 def test_every_module_imports():
     """A typo in a rarely-taken branch still breaks the import."""
-    import oppfilter.collector  # noqa: F401
-    import oppfilter.digest  # noqa: F401
-    import oppfilter.extractor  # noqa: F401
-    import oppfilter.llm  # noqa: F401
-    import oppfilter.matcher  # noqa: F401
-    import oppfilter.notifier  # noqa: F401
-    import oppfilter.profiles  # noqa: F401
-    import oppfilter.ranker  # noqa: F401
-    import oppfilter.taxonomy  # noqa: F401
-    import oppfilter.texts  # noqa: F401
-    import oppfilter.worker  # noqa: F401
+    import oppfilter.collector
+    import oppfilter.digest
+    import oppfilter.extractor
+    import oppfilter.llm
+    import oppfilter.matcher
+    import oppfilter.notifier
+    import oppfilter.profiles
+    import oppfilter.ranker
+    import oppfilter.taxonomy
+    import oppfilter.texts
+    import oppfilter.worker
 
 
 def test_bot_routers_assemble():
@@ -105,6 +104,7 @@ async def test_backfill_loads_profile_eagerly(session):
     user = User(
         telegram_id=2002,
         subscription_status=ACTIVE,
+        subscription_until=NOW + timedelta(days=30),
         trial_ends_at=NOW + timedelta(days=30),
     )
     session.add(user)

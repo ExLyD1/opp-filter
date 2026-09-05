@@ -1,8 +1,7 @@
 # Prototype
-session.session
-session.session-journal
 state.json
 run.log
+prototype/profile_local.py
 
 # Secrets and sessions. A .session file is equivalent to full access to the
 # Telegram account that created it -- never commit one.

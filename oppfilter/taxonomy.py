@@ -25,7 +25,7 @@ VERTICAL = "opportunities"
 
 # slug -> (Ukrainian label for the UI, English gloss for the model)
 TAGS: dict[str, tuple[str, str]] = {
-    # --- What field is it about ---
+    # What field is it about
     "entrepreneurship": ("Підприємництво", "founding and running your own venture"),
     "startups": ("Стартапи", "startup ecosystem, founders, early-stage companies"),
     "business": ("Бізнес і менеджмент", "business administration, management, strategy"),
@@ -49,7 +49,7 @@ TAGS: dict[str, tuple[str, str]] = {
     ),
     "education": ("Освіта і викладання", "teaching, pedagogy, education systems"),
     "languages": ("Вивчення мов", "language learning, speaking clubs, translation"),
-    # --- What kind of thing is it ---
+    # What kind of thing is it
     "hackathon": ("Хакатон", "hackathon, datathon, game jam, build-in-a-weekend event"),
     "competition": ("Конкурс", "competition, contest, olympiad, case championship"),
     "scholarship": ("Стипендія", "scholarship or tuition funding for study"),

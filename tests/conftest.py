@@ -13,6 +13,21 @@ test that opens its own `session_scope()` lands there too:
 
 from __future__ import annotations
 
+import os
+
+# Settings() requires real secrets in production; tests never call out to
+# Telegram or Anthropic, so a placeholder lets the suite be collected without
+# a populated .env (this is what CI runs with). A real .env always wins --
+# these are only defaults.
+os.environ.setdefault("BOT_TOKEN", "123456:test-token")
+os.environ.setdefault("TG_API_ID", "0")
+os.environ.setdefault("TG_API_HASH", "test")
+os.environ.setdefault("ANTHROPIC_API_KEY", "test")
+os.environ.setdefault(
+    "DATABASE_URL",
+    "postgresql+asyncpg://oppfilter:oppfilter_dev@localhost:5434/oppfilter_test",
+)
+
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 

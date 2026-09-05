@@ -10,7 +10,7 @@ window, a plan, a card's thumbs up/down.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
@@ -23,10 +23,9 @@ from aiogram.types import (
 from sqlalchemy import delete, update
 
 from oppfilter import digest, texts
-from oppfilter.bot.common import get_user, is_entitled, main_kb
+from oppfilter.bot.common import get_user, is_entitled, main_kb, send_long
 from oppfilter.db import session_scope
 from oppfilter.models import DIGEST_SLOTS, Match, User
-from oppfilter.taxonomy import label
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -47,66 +46,12 @@ async def show_profile(message: Message) -> None:
         if user is None or user.profile is None:
             await message.answer(texts.ASK_ABOUT)
             return
-        p = user.profile
-        # Show everything the ranker is given, so the user can see exactly
-        # what the matching is based on -- and correct it if it is wrong.
-        lines = ["👤 <b>Твій профіль</b>", ""]
-        if p.birth_year:
-            lines.append(f"🎂 Рік народження: <b>{p.birth_year}</b>")
-        if p.city or p.country:
-            where = ", ".join(x for x in (p.city, p.country) if x)
-            lines.append(f"📍 Локація: <b>{where}</b>")
-        if p.citizenship:
-            lines.append(f"🛂 Громадянство: <b>{p.citizenship}</b>")
-        if p.education_level:
-            lines.append(f"🎓 Освіта: <b>{p.education_level}</b>")
-        if p.career_stage:
-            lines.append(f"📈 Етап: <b>{p.career_stage}</b>")
-        if p.current_role:
-            lines.append(f"💼 Зараз: <b>{p.current_role}</b>")
-        if p.languages:
-            lines.append(f"🗣 Мови: <b>{', '.join(p.languages)}</b>")
-        if p.skills:
-            lines.append(f"🛠 Навички: <b>{', '.join(p.skills)}</b>")
-        if p.interest_tags:
-            lines.append(
-                "🎯 Інтереси: <b>"
-                + ", ".join(label(t) for t in p.interest_tags)
-                + "</b>"
-            )
-        if p.experience:
-            lines += ["", f"<b>💼 Досвід</b>\n{p.experience}"]
-        if p.achievements:
-            lines += ["", f"<b>🏆 Досягнення</b>\n{p.achievements}"]
-        if p.goals:
-            lines += ["", f"<b>🎯 Цілі</b>\n{p.goals}"]
-        if p.constraints:
-            lines += ["", f"<b>📌 Обмеження та плани</b>\n{p.constraints}"]
-        if p.cv_summary:
-            lines += ["", f"<b>📝 Підсумок</b>\n<i>{p.cv_summary}</i>"]
-        lines += [
-            "",
-            "✏️ Щоб оновити — надішли новий опис себе "
-            "або своє резюме 📎 (PDF) прямо сюди.",
-        ]
+        text = texts.profile_detail(user.profile)
 
-    text = "\n".join(lines)
-    # Telegram caps a message at 4096 characters; a rich profile can approach
-    # that, so split on a paragraph boundary rather than risking a 400.
-    if len(text) > 4000:
-        cut = text.rfind("\n\n", 0, 4000)
-        await message.answer(text[:cut])
-        await message.answer(text[cut:].strip())
-    else:
-        await message.answer(text)
+    await send_long(message, text)
 
 
 # The Channels screen lives in bot/channels.py, alongside adding and removing.
-
-
-# ----------------------------------------------------------------------
-# Settings
-# ----------------------------------------------------------------------
 
 
 def settings_keyboard(user: User) -> InlineKeyboardMarkup:
@@ -195,11 +140,6 @@ async def toggle_pause(callback: CallbackQuery) -> None:
     await callback.answer("✅")
 
 
-# ----------------------------------------------------------------------
-# Billing
-# ----------------------------------------------------------------------
-
-
 @router.message(F.text == texts.BTN_BILLING)
 async def billing(message: Message) -> None:
     from oppfilter.bot.billing import show_billing
@@ -209,11 +149,6 @@ async def billing(message: Message) -> None:
     if user is None:
         return
     await show_billing(message, user)
-
-
-# ----------------------------------------------------------------------
-# Backfill ("what did I miss")
-# ----------------------------------------------------------------------
 
 
 @router.message(F.text == texts.BTN_BACKFILL)
@@ -227,9 +162,9 @@ async def backfill_menu(message: Message) -> None:
             return
         # Cooldown: this is the one user-triggered path that spends money, so
         # it must not be spammable.
-        if user.last_backfill_at and datetime.now(
-            timezone.utc
-        ) - user.last_backfill_at < timedelta(hours=BACKFILL_COOLDOWN_HOURS):
+        if user.last_backfill_at and datetime.now(UTC) - user.last_backfill_at < timedelta(
+            hours=BACKFILL_COOLDOWN_HOURS
+        ):
             await message.answer(texts.BACKFILL_COOLDOWN)
             return
 
@@ -264,11 +199,6 @@ async def run_backfill(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer()
 
 
-# ----------------------------------------------------------------------
-# Feedback
-# ----------------------------------------------------------------------
-
-
 @router.callback_query(F.data.startswith("fb:"))
 async def feedback(callback: CallbackQuery) -> None:
     """
@@ -289,11 +219,6 @@ async def feedback(callback: CallbackQuery) -> None:
             .values(feedback=int(value))
         )
     await callback.answer("Дякую! 🙌" if value == "1" else "Врахую 👌")
-
-
-# ----------------------------------------------------------------------
-# Data deletion
-# ----------------------------------------------------------------------
 
 
 @router.message(Command("delete_me"))
