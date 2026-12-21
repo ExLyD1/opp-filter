@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oppfilter import texts
 from oppfilter.bot.common import get_user, main_kb
 from oppfilter.db import session_scope
+from oppfilter.i18n import en, uk
 from oppfilter.models import (
     FAILED,
     MONITORED,
@@ -49,10 +50,12 @@ from oppfilter.models import (
     UserChannel,
 )
 
+BTN_CHANNELS = {texts.BTN_CHANNELS, uk.STRINGS["BTN_CHANNELS"], en.STRINGS["BTN_CHANNELS"]}
+
 log = logging.getLogger(__name__)
 router = Router()
 
-MAX_OWN_CHANNELS = 30
+ADD_RATE_PER_HOUR = 20
 
 STATUS_ICON = {PENDING_RESOLVE: "⏳ ", FAILED: "⚠️ "}
 
@@ -96,12 +99,7 @@ async def subscribe_channels(
     )
 
     for handle in handles:
-        if own_count >= MAX_OWN_CHANNELS:
-            # A cap, because every added channel is collected and extracted
-            # forever after. One user cannot quietly turn the shared
-            # extraction bill into their own.
-            result.failed.append(f"@{handle} (ліміт {MAX_OWN_CHANNELS})")
-            continue
+        # No product cap. A per-hour add-rate is enforced by the handler.
 
         channel = await session.scalar(
             select(Channel).where(Channel.tg_handle.ilike(handle))
@@ -191,7 +189,7 @@ async def render_channels(message: Message, telegram_id: int) -> None:
     )
 
 
-@router.message(F.text == texts.BTN_CHANNELS)
+@router.message(F.text.in_(BTN_CHANNELS))
 async def show_channels(message: Message) -> None:
     await render_channels(message, message.from_user.id)
 
@@ -215,7 +213,31 @@ async def add_channels(message: Message, state: FSMContext) -> None:
         user = await get_user(session, message.from_user.id)
         if user is None:
             return
+        from datetime import timedelta
+
+        from sqlalchemy import func, select
+
+        from oppfilter.analytics import track
+        from oppfilter.clock import now
+        from oppfilter.i18n import t
+        from oppfilter.models import UserEvent
+
+        recent_adds = (
+            await session.scalar(
+                select(func.count(UserEvent.id)).where(
+                    UserEvent.user_id == user.id,
+                    UserEvent.event == "channel_added",
+                    UserEvent.created_at >= now() - timedelta(hours=1),
+                )
+            )
+            or 0
+        )
+        if recent_adds + len(handles) > ADD_RATE_PER_HOUR:
+            await message.answer(t("SLOW_DOWN", user.lang))
+            return
         result = await subscribe_channels(session, user, handles)
+        for _handle in result.added + result.pending:
+            await track(session, user, "channel_added")
 
     await message.answer(
         texts.channels_added(result.added, result.pending, result.already, result.failed)
