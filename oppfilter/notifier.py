@@ -15,14 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.clock import now as clock_now
 from oppfilter.escaping import escape_html
+from oppfilter.i18n import t
 from oppfilter.models import Channel, Match, Post, PostAnalysis, User
 from oppfilter.ranker import Ranked
 
@@ -33,9 +34,9 @@ SECONDS_BETWEEN_MESSAGES = 1.1  # just over the ~1 msg/s per-chat limit
 FORMAT_EMOJI = {"online": "🟢 онлайн", "offline": "🟠 офлайн", "hybrid": "🔵 змішаний"}
 
 
-def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
+def render_card(analysis: PostAnalysis, why: str | None = None, lang: str = "uk") -> str:
     """One opportunity, as a compact scannable card."""
-    title = analysis.title or "Можливість (деталі за посиланням)"
+    title = analysis.title or t("CARD_FALLBACK_TITLE", lang)
     lines = [f"🎯 <b>{escape_html(title)}</b>"]
 
     facts: list[str] = []
@@ -46,9 +47,9 @@ def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
         hi = analysis.age_max or ""
         facts.append(f"🎂 {lo}-{hi}" if lo and hi else f"🎂 {lo or hi}+")
     if analysis.deadline:
-        facts.append(f"📅 до {analysis.deadline.strftime('%d.%m')}")
+        facts.append(t("CARD_DEADLINE", lang, date=analysis.deadline.strftime("%d.%m")))
     elif analysis.starts_at:
-        facts.append(f"📅 {analysis.starts_at.strftime('%d.%m')}")
+        facts.append(t("CARD_STARTS", lang, date=analysis.starts_at.strftime("%d.%m")))
     if analysis.format in FORMAT_EMOJI:
         location = f", {analysis.location}" if analysis.location else ""
         facts.append(f"🌍 {FORMAT_EMOJI[analysis.format]}{escape_html(location)}")
@@ -60,9 +61,19 @@ def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
     if analysis.eligibility_notes:
         lines.append(f"✅ {escape_html(analysis.eligibility_notes)}")
 
-    if analysis.description_uk:
+    description = analysis.description_uk
+    note = None
+    if lang == "en":
+        if analysis.description_en:
+            description = analysis.description_en
+        elif analysis.description_uk:
+            description = analysis.description_uk
+            note = t("CARD_TRANSLATE_NOTE", lang)
+    if description:
         lines.append("")
-        lines.append(escape_html(analysis.description_uk))
+        lines.append(escape_html(description))
+        if note:
+            lines.append(escape_html(note))
 
     if why:
         lines.append("")
@@ -72,48 +83,57 @@ def render_card(analysis: PostAnalysis, why: str | None = None) -> str:
 
 
 def card_keyboard(
-    post: Post, analysis: PostAnalysis, channel: Channel
+    post: Post, analysis: PostAnalysis, channel: Channel, lang: str = "uk"
 ) -> InlineKeyboardMarkup:
     """Source + apply links, and the feedback buttons V2 will learn from."""
     link_row = [
         InlineKeyboardButton(
-            text="🔗 Оригінал",
+            text=t("CARD_ORIGINAL", lang),
             url=f"https://t.me/{channel.tg_handle}/{post.tg_message_id}",
         )
     ]
     if analysis.apply_url and analysis.apply_url.startswith(("http://", "https://")):
         link_row.append(
-            InlineKeyboardButton(text="📄 Подати заявку", url=analysis.apply_url)
+            InlineKeyboardButton(text=t("CARD_APPLY", lang), url=analysis.apply_url)
         )
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             link_row,
             [
-                InlineKeyboardButton(text="👍", callback_data=f"fb:{post.id}:1"),
-                InlineKeyboardButton(text="👎", callback_data=f"fb:{post.id}:-1"),
+                InlineKeyboardButton(
+                    text=t("FB_UP", lang), callback_data=f"fb:{post.id}:up"
+                ),
+                InlineKeyboardButton(
+                    text=t("FB_DOWN", lang), callback_data=f"fb:{post.id}:down"
+                ),
+                InlineKeyboardButton(
+                    text=t("FB_APPLIED", lang), callback_data=f"fb:{post.id}:applied"
+                ),
             ],
         ]
     )
 
 
-def digest_header(count: int, hour: int | None = None) -> str:
+def digest_header(count: int, hour: int | None = None, lang: str = "uk") -> str:
     """
     The digest greeting, matched to the slot it is sent in.
 
     With three slots a fixed "доброго ранку" would be wrong twice a day.
     """
     if hour is None or 5 <= hour < 12:
-        greeting = "🌅 Доброго ранку!"
+        greeting = t("DIGEST_MORNING", lang)
     elif 12 <= hour < 17:
-        greeting = "☀️ Добрий день!"
+        greeting = t("DIGEST_DAY", lang)
     else:
-        greeting = "🌙 Добрий вечір!"
+        greeting = t("DIGEST_EVENING", lang)
 
+    if lang != "uk":
+        if count == 1:
+            return t("DIGEST_FOUND_ONE", lang, greeting=greeting)
+        return t("DIGEST_FOUND_MANY", lang, greeting=greeting, count=count)
     if count == 1:
         return f"{greeting} Знайшов <b>1 можливість</b> для тебе 👇"
-    # Ukrainian plural: 2-4 -> "можливості", 5+ -> "можливостей", but the
-    # teens (11-14) take the genitive despite ending in 1-4.
     word = (
         "можливості"
         if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14
@@ -165,10 +185,11 @@ async def send_digest(
     if not ranked:
         return 0
 
-    now = datetime.now(UTC)
-    if not await _send(bot, user.telegram_id, digest_header(len(ranked), local_hour)):
-        # Could not reach them at all -- don't burn the matches, so a user who
-        # unblocks the bot still sees these tomorrow.
+    current = clock_now()
+    lang = user.lang or "uk"
+    if not await _send(bot, user.telegram_id, digest_header(len(ranked), local_hour, lang)):
+        user.paused = True
+        user.pause_reason = "inactive"
         return 0
 
     sent = 0
@@ -177,15 +198,15 @@ async def send_digest(
         ok = await _send(
             bot,
             user.telegram_id,
-            render_card(analysis, why),
-            reply_markup=card_keyboard(post, analysis, channel),
+            render_card(analysis, why, lang),
+            reply_markup=card_keyboard(post, analysis, channel, lang),
         )
         session.add(
             Match(
                 user_id=user.id,
                 post_id=post.id,
                 rank_reason=why,
-                notified_at=now if ok else None,
+                notified_at=current if ok else None,
             )
         )
         sent += int(ok)

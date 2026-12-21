@@ -12,7 +12,7 @@ or a user with nothing new, costs exactly zero.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
@@ -29,9 +29,9 @@ log = logging.getLogger(__name__)
 
 def _local_now(user: User) -> datetime:
     try:
-        return datetime.now(ZoneInfo(user.tz))
+        return now().astimezone(ZoneInfo(user.tz))
     except (ZoneInfoNotFoundError, ValueError, TypeError):
-        return datetime.now(ZoneInfo("Europe/Kyiv"))
+        return now().astimezone(ZoneInfo("Europe/Kyiv"))
 
 
 async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int) -> bool:
@@ -44,17 +44,32 @@ async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int
     cards are already on Telegram, so the next run would resend them.
     """
     async with session_scope() as session:
-        rows = await matcher.shortlist(session, user, profile)
+        db_user = await session.get(User, user.id)
+        if db_user is None:
+            return False
+        rows = await matcher.shortlist(session, db_user, profile)
         if not rows:
             # Nothing to say. Staying silent is correct -- a daily "no
             # matches today" message trains people to mute the bot.
             return False
 
-        ranked = await ranker.rank(session, profile, rows)
+        ranked = await ranker.rank(session, profile, rows, lang=db_user.lang)
         if not ranked:
             return False
+        if db_user.lang == "en":
+            from oppfilter.translate import ensure_english
 
-        await notifier.send_digest(bot, session, user, ranked, hour)
+            await ensure_english(session, [row.analysis for row, _why in ranked])
+
+        sent = await notifier.send_digest(bot, session, db_user, ranked, hour)
+        if sent:
+            from oppfilter.analytics import track
+
+            first = db_user.last_digest_at is None
+            db_user.last_digest_at = now()
+            await track(session, db_user, "digest_sent", cards=sent)
+            if first:
+                await track(session, db_user, "first_digest_sent")
     return True
 
 
@@ -105,13 +120,17 @@ async def send_paywalls(bot: Bot) -> int:
                 continue
             if user.paywall_sent_at is not None:
                 continue
-            from oppfilter import texts
+            from oppfilter.analytics import track
+            from oppfilter.i18n import t
 
             ok = await _send(
                 bot,
                 user.telegram_id,
-                texts.PAYWALL,
+                t("PAYWALL", user.lang),
             )
+            if ok:
+                await track(session, user, "paywall_shown")
+                await track(session, user, "trial_ended")
             if ok:
                 user.paywall_sent_at = current
                 sent += 1
@@ -148,5 +167,5 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         if not ranked:
             return 0
 
-        user.last_backfill_at = datetime.now(UTC)
+        user.last_backfill_at = now()
         return await notifier.send_digest(bot, session, user, ranked)

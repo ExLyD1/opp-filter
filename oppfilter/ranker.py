@@ -137,6 +137,7 @@ async def rank(
     session: AsyncSession,
     profile: UserProfile,
     rows: list[Candidate],
+    lang: str = "uk",
 ) -> list[Ranked]:
     """
     Filter and annotate a shortlist.
@@ -151,7 +152,8 @@ async def rank(
 
     user_content = (
         f"PROFILE:\n{profile_block(profile)}\n\n"
-        f"SHORTLIST ({len(rows)} items):\n{_candidate_block(rows)}"
+        f"SHORTLIST ({len(rows)} items):\n{_candidate_block(rows)}\n\n"
+        f"Write each 'why' sentence in {'English' if lang == 'en' else 'Ukrainian'}."
     )
 
     response = await llm.complete(
