@@ -276,9 +276,8 @@ def billing_offer(status: str, until: str | None) -> str:
     }.get(status, "⭐ Підписка")
     return (
         f"{head}\n\n"
-        f"<b>Тарифи:</b>\n"
-        f"• Місяць — {_s.price_stars_monthly} ⭐\n"
-        f"• 3 місяці — {_s.price_stars_quarterly} ⭐ (вигідніше)\n\n"
+        f"<b>Тариф:</b>\n"
+        f"• Місяць — {_s.price_stars_monthly} ⭐\n\n"
         "Оплата — зірками Telegram, прямо тут."
     )
 
