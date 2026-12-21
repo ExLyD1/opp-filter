@@ -54,9 +54,18 @@ async def _safe(name: str, factory) -> None:
 async def main() -> None:
     setup_logging()
     log.info("worker starting")
+    from oppfilter.pricing import require_known_model
+
+    require_known_model(_settings.model)
 
     bot = Bot(token=_settings.bot_token)
     scheduler = AsyncIOScheduler(timezone="UTC")
+    monitor = None
+    try:
+        monitor = collector.make_client()
+        await collector.ensure_client(monitor)
+    except Exception:
+        log.exception("could not open monitoring session at startup")
 
     # These MUST be coroutine functions. APScheduler awaits a coroutine
     # function it is given, but a plain lambda returning a coroutine is just a
@@ -64,7 +73,7 @@ async def main() -> None:
     # the scheduler drops it on the floor. That silently turns every job into a
     # no-op, with nothing but a RuntimeWarning to show for it.
     async def collect_job() -> None:
-        await _safe("collect", collector.run_collection)
+        await _safe("collect", lambda: collector.run_collection(client=monitor, bot=bot))
 
     async def extract_job() -> None:
         await _safe("extract", extractor.run_extraction)
@@ -121,6 +130,12 @@ async def main() -> None:
     finally:
         log.info("worker stopping")
         scheduler.shutdown(wait=False)
+        await collector.close_client()
+        if monitor is not None:
+            try:
+                await monitor.disconnect()
+            except Exception:
+                log.exception("monitor disconnect failed")
         await bot.session.close()
 
 

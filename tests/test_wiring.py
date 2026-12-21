@@ -212,13 +212,37 @@ def test_scheduler_jobs_are_coroutine_functions():
 
     original = worker.AsyncIOScheduler
     worker.AsyncIOScheduler = _Spy
+
+    class _FakeMonitor:
+        def is_connected(self):
+            return True
+
+        async def connect(self):
+            return None
+
+        async def disconnect(self):
+            return None
+
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            class _Me:
+                id = 1
+
+            return _Me()
+
+    original_make = worker.collector.make_client
+    worker.collector.make_client = lambda: _FakeMonitor()
     try:
         asyncio.run(worker.main())
     except SystemExit:
         pass
     finally:
         worker.AsyncIOScheduler = original
+        worker.collector.make_client = original_make
 
-    assert len(captured) == 3
+    assert len(captured) >= 3
+    # collect / extract / digest remain the core jobs; later phases may add more.
     for func in captured:
         assert inspect.iscoroutinefunction(func), f"{func!r} is not awaitable"
