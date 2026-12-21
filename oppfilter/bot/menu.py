@@ -25,7 +25,14 @@ from sqlalchemy import delete, update
 from oppfilter import digest, texts
 from oppfilter.bot.common import get_user, is_entitled, main_kb, send_long
 from oppfilter.db import session_scope
+from oppfilter.i18n import en, uk
 from oppfilter.models import DIGEST_SLOTS, Match, User
+
+BTN_HELP = {uk.STRINGS["BTN_HELP"], en.STRINGS["BTN_HELP"], texts.BTN_HELP}
+BTN_PROFILE = {uk.STRINGS["BTN_PROFILE"], en.STRINGS["BTN_PROFILE"], texts.BTN_PROFILE}
+BTN_SETTINGS = {uk.STRINGS["BTN_SETTINGS"], en.STRINGS["BTN_SETTINGS"], texts.BTN_SETTINGS}
+BTN_BILLING = {uk.STRINGS["BTN_BILLING"], en.STRINGS["BTN_BILLING"], texts.BTN_BILLING}
+BTN_BACKFILL = {uk.STRINGS["BTN_BACKFILL"], en.STRINGS["BTN_BACKFILL"], texts.BTN_BACKFILL}
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -33,13 +40,13 @@ router = Router()
 BACKFILL_COOLDOWN_HOURS = 24
 
 
-@router.message(F.text == texts.BTN_HELP)
+@router.message(F.text.in_(BTN_HELP))
 @router.message(Command("help"))
 async def show_help(message: Message) -> None:
     await message.answer(texts.HELP, reply_markup=main_kb())
 
 
-@router.message(F.text == texts.BTN_PROFILE)
+@router.message(F.text.in_(BTN_PROFILE))
 async def show_profile(message: Message) -> None:
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
@@ -72,11 +79,22 @@ def settings_keyboard(user: User) -> InlineKeyboardMarkup:
         ]
         for hour, (emoji, name) in DIGEST_SLOTS.items()
     ]
+    from oppfilter.i18n import t
+
     rows.append(
         [
             InlineKeyboardButton(
-                text="▶️ Увімкнути сповіщення" if user.paused else "⏸ Поставити на паузу",
+                text=t("RESUME", user.lang)
+                if user.paused
+                else t("SETTINGS_PAUSED", user.lang),
                 callback_data="pause:toggle",
+            )
+        ]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=t("SETTINGS_LANGUAGE", user.lang), callback_data="lang:menu"
             )
         ]
     )
@@ -91,11 +109,15 @@ def _settings_text(user: User) -> str:
         when = "  ".join(
             f"{DIGEST_SLOTS[h][0]} {h}:00" for h in chosen if h in DIGEST_SLOTS
         )
-    state = texts.SETTINGS_PAUSED if user.paused else texts.SETTINGS_ACTIVE
-    return f"{texts.SETTINGS_TITLE}\n\n🕘 Дайджести: <b>{when}</b>\n{state}"
+    from oppfilter.i18n import t
+
+    state = (
+        t("SETTINGS_PAUSED", user.lang) if user.paused else t("SETTINGS_ACTIVE", user.lang)
+    )
+    return f"{t('SETTINGS_TITLE', user.lang)}\n\n🕘 <b>{when}</b>\n{state}"
 
 
-@router.message(F.text == texts.BTN_SETTINGS)
+@router.message(F.text.in_(BTN_SETTINGS))
 async def show_settings(message: Message) -> None:
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
@@ -140,7 +162,7 @@ async def toggle_pause(callback: CallbackQuery) -> None:
     await callback.answer("✅")
 
 
-@router.message(F.text == texts.BTN_BILLING)
+@router.message(F.text.in_(BTN_BILLING))
 async def billing(message: Message) -> None:
     from oppfilter.bot.billing import show_billing
 
@@ -151,7 +173,7 @@ async def billing(message: Message) -> None:
     await show_billing(message, user)
 
 
-@router.message(F.text == texts.BTN_BACKFILL)
+@router.message(F.text.in_(BTN_BACKFILL))
 async def backfill_menu(message: Message) -> None:
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
@@ -199,6 +221,30 @@ async def run_backfill(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("rate:"))
+async def rating_callback(callback: CallbackQuery) -> None:
+    from oppfilter.feedback import save_comment, save_rating, skip_keyboard
+    from oppfilter.i18n import t
+
+    value = callback.data.split(":", 1)[1]
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        if user is None:
+            await callback.answer()
+            return
+        if value == "skip":
+            await save_comment(session, user, None, callback.bot)
+            await callback.message.answer(t("FORM_THANKS", user.lang))
+        elif value.isdigit():
+            form = await save_rating(session, user, int(value), callback.bot)
+            if form is not None:
+                await callback.message.answer(
+                    t("FORM_COMMENT", user.lang),
+                    reply_markup=skip_keyboard(user.lang),
+                )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("fb:"))
 async def feedback(callback: CallbackQuery) -> None:
     """
@@ -208,17 +254,102 @@ async def feedback(callback: CallbackQuery) -> None:
     later without this history, and it costs nothing to start gathering now.
     """
     _, post_id, value = callback.data.split(":")
+    mapped = {
+        "1": "up",
+        "-1": "down",
+        "up": "up",
+        "down": "down",
+        "applied": "applied",
+    }.get(value)
+    if mapped is None:
+        await callback.answer()
+        return
     async with session_scope() as session:
         user = await get_user(session, callback.from_user.id)
         if user is None:
             await callback.answer()
             return
-        await session.execute(
+        values: dict = {}
+        if mapped == "applied":
+            from oppfilter.clock import now as clock_now
+
+            values["applied_at"] = clock_now()
+            values["feedback"] = 1
+        else:
+            values["feedback"] = 1 if mapped == "up" else -1
+        result = await session.execute(
             update(Match)
             .where(Match.user_id == user.id, Match.post_id == int(post_id))
-            .values(feedback=int(value))
+            .values(**values)
         )
-    await callback.answer("Дякую! 🙌" if value == "1" else "Врахую 👌")
+        if result.rowcount == 0:
+            await callback.answer("Not your card", show_alert=True)
+            return
+    await callback.answer("OK")
+
+
+@router.callback_query(F.data.in_({"ck:yes", "ck:no"}))
+async def checkin_answer(callback: CallbackQuery, bot: Bot) -> None:
+    from oppfilter.checkins import answer_checkin
+
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        if user is None:
+            await callback.answer()
+            return
+        await answer_checkin(
+            session, user, "yes" if callback.data == "ck:yes" else "no", bot
+        )
+    await callback.answer("OK")
+
+
+@router.callback_query(F.data == "lang:menu")
+async def language_menu(callback: CallbackQuery) -> None:
+    from oppfilter.bot.onboarding import language_keyboard
+
+    await callback.message.answer(
+        "Language",
+        reply_markup=language_keyboard(callback.from_user.language_code),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "pause:resume")
+async def resume_from_pause(callback: CallbackQuery) -> None:
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        if user:
+            user.paused = False
+            user.pause_reason = None
+            from oppfilter.analytics import track
+
+            await track(session, user, "resumed")
+    await callback.answer("OK")
+
+
+@router.message(F.text)
+async def maybe_form_comment(message: Message) -> None:
+    from sqlalchemy import select
+
+    from oppfilter.feedback import save_comment
+    from oppfilter.i18n import t
+    from oppfilter.models import FeedbackForm
+
+    async with session_scope() as session:
+        user = await get_user(session, message.from_user.id)
+        if user is None:
+            return
+        form = await session.scalar(
+            select(FeedbackForm).where(
+                FeedbackForm.user_id == user.id,
+                FeedbackForm.rating.is_not(None),
+                FeedbackForm.answered_at.is_(None),
+            )
+        )
+        if form is None:
+            return
+        await save_comment(session, user, message.text, message.bot)
+        await message.answer(t("FORM_THANKS", user.lang))
 
 
 @router.message(Command("delete_me"))
@@ -227,5 +358,9 @@ async def delete_me(message: Message) -> None:
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
         if user is not None:
+            from oppfilter.analytics import delete_user_events
+
+            telegram_id = user.telegram_id
             await session.execute(delete(User).where(User.id == user.id))
+            await delete_user_events(session, telegram_id)
     await message.answer(texts.DELETED)
