@@ -30,7 +30,9 @@ from aiogram.types import (
 from sqlalchemy import select
 
 from oppfilter import profiles, texts
+from oppfilter.access import claim_grant_on_start
 from oppfilter.bot.common import get_user, main_kb
+from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
 from oppfilter.models import TRIAL, User, UserChannel, UserProfile
@@ -65,10 +67,16 @@ async def start(message: Message, state: FSMContext) -> None:
                 telegram_id=message.from_user.id,
                 lang=(message.from_user.language_code or "uk")[:8],
                 subscription_status=TRIAL,
-                trial_ends_at=datetime.now(UTC) + timedelta(days=_settings.trial_days),
+                trial_ends_at=None,
+                onboarded_at=None,
+                username=(message.from_user.username or "").lower() or None,
+                display_name=message.from_user.first_name,
             )
             session.add(user)
-        elif user.profile is not None:
+            await session.flush()
+        await claim_grant_on_start(session, message.from_user)
+        user = await get_user(session, message.from_user.id)
+        if user is not None and user.profile is not None:
             # Returning user -- don't re-run onboarding over their profile.
             await message.answer(texts.MENU_TITLE, reply_markup=main_kb())
             return
@@ -270,9 +278,19 @@ async def finish_setup(message: Message) -> None:
         if user is None:
             return
         count, _ = await subscribe_to_pack(session, user.id)
+        current = now()
+        if user.onboarded_at is None:
+            user.onboarded_at = current
+        if user.subscription_status == TRIAL and user.trial_ends_at is None:
+            user.trial_ends_at = current + timedelta(days=_settings.trial_days)
 
+    hours = ",".join(str(h) for h in (_settings.default_digest_hour_list or [8, 20]))
     await message.answer(texts.pack_activated(count))
-    await message.answer(texts.trial_notice(_settings.trial_days), reply_markup=main_kb())
+    await message.answer(
+        texts.trial_notice(_settings.trial_days)
+        + f"\n\nДайджести: {hours}. Якщо нічого не підходить — нічого не надсилаю.",
+        reply_markup=main_kb(),
+    )
 
 
 @router.callback_query(F.data == "pack:on")

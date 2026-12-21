@@ -22,6 +22,14 @@ Docker is not available. Postgres 16 was started with the system package on port
 
 Source: https://docs.anthropic.com/en/docs/about-claude/pricing and https://docs.anthropic.com/en/docs/about-claude/models, fetched 2026-12-21. Numbers used in `oppfilter/pricing.py` are recorded there with the same date.
 
+## 2026-12-21 — Trial tests updated
+
+Existing tests assumed a 3-day trial starting at /start. The spec changes this to 7 days starting at onboarding completion. Tests that constructed entitled users now set `onboarded_at`. Trial length assertions follow `TRIAL_DAYS=7`.
+
+## 2026-12-21 — Deleted users may start a new trial
+
+A hard-deleted user who /starts again is a new user and gets a new trial. The admin confirm text says to pause instead if the owner wants to block them.
+
 ## 2026-12-21 — Telegram Bot API subscription_period
 
 Official docs at https://core.telegram.org/bots/api (Bot API 10.5, fetched 2026-12-21): `subscription_period` is documented on `createInvoiceLink`, not on `sendInvoice`. `editUserStarSubscription` exists. Recurring monthly invoices therefore use `createInvoiceLink` plus an inline URL button. See M2.5.
