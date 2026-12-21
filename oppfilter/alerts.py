@@ -46,8 +46,8 @@ async def push_health_alerts(bot) -> int:
         sent += await notify_admins(
             bot,
             f"Daily AI budget reached (${spend:.2f} / ${settings.daily_usd_budget:.2f}). Pipeline paused.",
-            dedup_key="budget",
-            min_interval=ALERT_INTERVAL,
+            dedup_key=f"budget:{now().date().isoformat()}",
+            min_interval=timedelta(days=1),
         )
     if failed > 5:
         sent += await notify_admins(

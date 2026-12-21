@@ -40,7 +40,13 @@ async def form_job(bot) -> int:
     sent = 0
     current = now()
     async with session_scope() as session:
-        users = list((await session.execute(select(User))).scalars())
+        from sqlalchemy.orm import selectinload
+
+        users = list(
+            (
+                await session.execute(select(User).options(selectinload(User.profile)))
+            ).scalars()
+        )
         for user in users:
             if not user.is_entitled(current) or user.onboarded_at is None:
                 continue

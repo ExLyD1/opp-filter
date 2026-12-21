@@ -31,7 +31,12 @@ log = logging.getLogger(__name__)
 
 SECONDS_BETWEEN_MESSAGES = 1.1  # just over the ~1 msg/s per-chat limit
 
-FORMAT_EMOJI = {"online": "🟢 онлайн", "offline": "🟠 офлайн", "hybrid": "🔵 змішаний"}
+FORMAT_EMOJI = {"online": "🟢", "offline": "🟠", "hybrid": "🔵"}
+FORMAT_KEYS = {
+    "online": "CARD_FMT_ONLINE",
+    "offline": "CARD_FMT_OFFLINE",
+    "hybrid": "CARD_FMT_HYBRID",
+}
 
 
 def render_card(analysis: PostAnalysis, why: str | None = None, lang: str = "uk") -> str:
@@ -52,7 +57,8 @@ def render_card(analysis: PostAnalysis, why: str | None = None, lang: str = "uk"
         facts.append(t("CARD_STARTS", lang, date=analysis.starts_at.strftime("%d.%m")))
     if analysis.format in FORMAT_EMOJI:
         location = f", {analysis.location}" if analysis.location else ""
-        facts.append(f"🌍 {FORMAT_EMOJI[analysis.format]}{escape_html(location)}")
+        label = t(FORMAT_KEYS[analysis.format], lang)
+        facts.append(f"🌍 {FORMAT_EMOJI[analysis.format]} {label}{escape_html(location)}")
     elif analysis.location:
         facts.append(f"🌍 {escape_html(analysis.location)}")
     if facts:
@@ -190,6 +196,13 @@ async def send_digest(
     if not await _send(bot, user.telegram_id, digest_header(len(ranked), local_hour, lang)):
         user.paused = True
         user.pause_reason = "inactive"
+        from oppfilter.notify_admin import notify_admins
+
+        await notify_admins(
+            bot,
+            f"User {user.telegram_id} blocked the bot; paused",
+            dedup_key=f"blocked:{user.id}",
+        )
         return 0
 
     sent = 0

@@ -110,7 +110,11 @@ async def send_paywalls(bot: Bot) -> int:
     sent = 0
     current = now()
     async with session_scope() as session:
-        users = list((await session.execute(select(User))).scalars())
+        users = list(
+            (
+                await session.execute(select(User).options(selectinload(User.profile)))
+            ).scalars()
+        )
         for user in users:
             if user.onboarded_at is None or user.paused:
                 continue
@@ -121,12 +125,14 @@ async def send_paywalls(bot: Bot) -> int:
             if user.paywall_sent_at is not None:
                 continue
             from oppfilter.analytics import track
+            from oppfilter.bot.billing import billing_keyboard
             from oppfilter.i18n import t
 
             ok = await _send(
                 bot,
                 user.telegram_id,
                 t("PAYWALL", user.lang),
+                reply_markup=billing_keyboard(user.lang),
             )
             if ok:
                 await track(session, user, "paywall_shown")

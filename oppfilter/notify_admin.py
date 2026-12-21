@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
+
+from aiogram.exceptions import TelegramRetryAfter
 
 from oppfilter.clock import now
 from oppfilter.config import get_settings
@@ -31,11 +34,17 @@ async def notify_admins(
     if buttons is not None:
         kwargs["reply_markup"] = buttons
     for admin_id in settings.admin_id_list:
-        try:
-            await bot.send_message(admin_id, text, **kwargs)
-            sent += 1
-        except Exception:
-            log.exception("admin notify failed for one recipient")
+        for _attempt in range(2):
+            try:
+                await bot.send_message(admin_id, text, **kwargs)
+                sent += 1
+                break
+            except TelegramRetryAfter as exc:
+                log.warning("admin flood control: sleeping %ss", exc.retry_after)
+                await asyncio.sleep(exc.retry_after)
+            except Exception:
+                log.exception("admin notify failed for one recipient")
+                break
     if dedup_key and sent:
         _last_sent[dedup_key] = now()
     return sent

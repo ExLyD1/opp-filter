@@ -109,7 +109,9 @@ async def parse_profile(
     parsing library -- just the bytes. Returns {} when nothing usable comes
     back, letting the caller fall back to asking questions directly.
     """
-    year = datetime.now(UTC).year
+    from oppfilter.clock import now as clock_now
+
+    year = clock_now().year
     content: list[dict] = []
 
     if pdf_base64:

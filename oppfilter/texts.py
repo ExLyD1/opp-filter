@@ -11,49 +11,6 @@ from oppfilter.i18n import t
 _s = get_settings()
 
 
-def _u(key: str, **kwargs) -> str:
-    return t(key, "uk", **kwargs)
-
-
-WELCOME = _u("WELCOME")
-ASK_ABOUT = _u("ASK_ABOUT")
-PROFILE_THINKING = _u("PROFILE_THINKING")
-CV_THINKING = _u("CV_THINKING")
-PROFILE_FAILED = _u("PROFILE_FAILED")
-CV_NOT_PDF = _u("CV_NOT_PDF")
-CV_TOO_BIG = _u("CV_TOO_BIG")
-CV_UNREADABLE = _u("CV_UNREADABLE")
-CV_UPDATED = _u("CV_UPDATED")
-ASK_BIRTH_YEAR = _u("ASK_BIRTH_YEAR")
-BAD_BIRTH_YEAR = _u("BAD_BIRTH_YEAR")
-MENU_TITLE = _u("MENU_TITLE")
-BTN_PROFILE = _u("BTN_PROFILE")
-BTN_CHANNELS = _u("BTN_CHANNELS")
-BTN_SETTINGS = _u("BTN_SETTINGS")
-BTN_BACKFILL = _u("BTN_BACKFILL")
-BTN_BILLING = _u("BTN_BILLING")
-BTN_HELP = _u("BTN_HELP")
-HELP = _u("HELP")
-BTN_ADD_CHANNEL = _u("BTN_ADD_CHANNEL")
-BTN_ENABLE_PACK = _u("BTN_ENABLE_PACK")
-BTN_REMOVE_CHANNEL = _u("BTN_REMOVE_CHANNEL")
-ASK_CHANNEL_LINK = _u("ASK_CHANNEL_LINK")
-PACK_ALREADY_ON = _u("PACK_ALREADY_ON")
-BACKFILL_PICK = _u("BACKFILL_PICK")
-BACKFILL_RUNNING = _u("BACKFILL_RUNNING")
-BACKFILL_EMPTY = _u("BACKFILL_EMPTY")
-BACKFILL_COOLDOWN = _u("BACKFILL_COOLDOWN")
-SETTINGS_TITLE = _u("SETTINGS_TITLE")
-SETTINGS_PAUSED = _u("SETTINGS_PAUSED")
-SETTINGS_ACTIVE = _u("SETTINGS_ACTIVE")
-DELETED = _u("DELETED")
-PAYWALL = _u("PAYWALL")
-INVOICE_TITLE_MONTH = _u("INVOICE_TITLE_MONTH")
-INVOICE_DESC = _u("INVOICE_DESC")
-PAYSUPPORT = _u("PAYSUPPORT")
-NOT_ENTITLED = _u("NOT_ENTITLED")
-
-
 def profile_summary(
     birth_year: int | None,
     city: str | None,
@@ -71,7 +28,7 @@ def profile_summary(
     if city:
         lines.append(t("PROFILE_CITY", lang, city=escape_html(city)))
     if tags:
-        lines.append(t("PROFILE_TAGS", lang, tags=", ".join(label(x) for x in tags)))
+        lines.append(t("PROFILE_TAGS", lang, tags=", ".join(label(x, lang) for x in tags)))
     lines.append("")
     lines.append(t("PROFILE_EDIT_HINT", lang))
     return "\n".join(lines)
@@ -108,7 +65,11 @@ def profile_detail(profile, lang: str = "uk") -> str:
         lines.append(t("PROFILE_CITY", lang, city=escape_html(p.city)))
     if p.interest_tags:
         lines.append(
-            t("PROFILE_TAGS", lang, tags=", ".join(label(x) for x in p.interest_tags))
+            t(
+                "PROFILE_TAGS",
+                lang,
+                tags=", ".join(label(x, lang) for x in p.interest_tags),
+            )
         )
     if p.cv_summary:
         lines += ["", f"<i>{escape_html(p.cv_summary)}</i>"]

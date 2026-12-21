@@ -42,6 +42,10 @@ A user who pressed a digest-card feedback button in the last 3 days skips the ne
 
 ASSUMPTION flag `CHECKIN_PAID_BEHAVIOR=keep_until_period_end`: a paid user who says No or goes silent keeps delivery until `subscription_until`; auto-renew is cancelled with `editUserStarSubscription`.
 
+## 2026-12-21 — Simulation population is 44 users
+
+M11.1 says "40 users" and then lists groups that sum to 44: 8 trial-then-pay, 6 trial-then-silent, 10 free grants, 6 check-in No, 5 never answer, 3 block the bot, 2 abandon onboarding, plus 4 English-language users. The simulation keeps every listed group, so the population is 44. `tests/test_e2e_simulation.py` asserts `summary["users"] == 44`. Check-in No / silent / blocked users are free grants, because trial users are not checked in. The 10 free users and the paid users answer Yes so their outcomes stay distinct from the silent group.
+
 ## 2026-12-21 — Telegram Bot API subscription_period
 
 Official docs at https://core.telegram.org/bots/api (Bot API 10.5, fetched 2026-12-21): `subscription_period` is documented on `createInvoiceLink`, not on `sendInvoice`. `editUserStarSubscription` exists. Recurring monthly invoices therefore use `createInvoiceLink` plus an inline URL button. See M2.5.

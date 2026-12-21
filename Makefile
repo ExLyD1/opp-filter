@@ -50,10 +50,8 @@ cost:  ## Measure real extraction cost per 1,000 posts
 psql:  ## Open a psql shell
 	docker compose exec db psql -U oppfilter -d oppfilter
 
-spend:  ## Show AI spend by day and stage
-	docker compose exec -T db psql -U oppfilter -d oppfilter -c \
-		"SELECT day, stage, calls, items, tokens_in, tokens_out, round(usd,4) AS usd \
-		 FROM ai_usage ORDER BY day DESC, stage;"
+spend:  ## Show AI spend by day/stage and cost per entitled user (7/30 days)
+	python -m scripts.spend
 
 backup-db:  ## Dump Postgres (Railway: railway run pg_dump)
 	docker compose exec -T db pg_dump -U oppfilter oppfilter > backup.sql

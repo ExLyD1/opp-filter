@@ -65,4 +65,7 @@ async def cancel_renewal(session: AsyncSession, bot, user: User) -> bool:
             log.exception("could not send cancel instructions")
         return False
     user.renewal_canceled = True
+    from oppfilter.analytics import track
+
+    await track(session, user, "subscription_canceled")
     return True

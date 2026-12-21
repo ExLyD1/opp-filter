@@ -71,6 +71,9 @@ async def main() -> None:
 
     bot = Bot(token=_settings.bot_token)
     bot_holder["bot"] = bot
+    from oppfilter.llm import set_budget_bot
+
+    set_budget_bot(bot)
     scheduler = AsyncIOScheduler(timezone="UTC")
     monitor = None
     try:

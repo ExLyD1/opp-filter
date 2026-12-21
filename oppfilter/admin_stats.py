@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from oppfilter.clock import now
 from oppfilter.models import (
@@ -46,7 +47,9 @@ def _since(window: str):
 async def collect_stats(session: AsyncSession, window: str = "all") -> dict:
     current = now()
     since = _since(window)
-    users = list((await session.execute(select(User))).scalars())
+    users = list(
+        (await session.execute(select(User).options(selectinload(User.profile)))).scalars()
+    )
     if since is not None:
         new_users = sum(1 for u in users if u.created_at and u.created_at >= since)
         onboarded = sum(1 for u in users if u.onboarded_at and u.onboarded_at >= since)

@@ -72,18 +72,18 @@ def test_main_keyboard_is_persistent_and_complete():
     Without is_persistent/resize the keyboard collapses behind the paperclip
     icon, which is exactly the "where are the buttons" problem.
     """
-    from oppfilter import texts
     from oppfilter.bot.common import main_kb
+    from oppfilter.i18n import t
 
     kb = main_kb()
     labels = {b.text for row in kb.keyboard for b in row}
     assert labels == {
-        texts.BTN_PROFILE,
-        texts.BTN_CHANNELS,
-        texts.BTN_BACKFILL,
-        texts.BTN_SETTINGS,
-        texts.BTN_BILLING,
-        texts.BTN_HELP,
+        t("BTN_PROFILE", "uk"),
+        t("BTN_CHANNELS", "uk"),
+        t("BTN_BACKFILL", "uk"),
+        t("BTN_SETTINGS", "uk"),
+        t("BTN_BILLING", "uk"),
+        t("BTN_HELP", "uk"),
     }
     assert kb.is_persistent is True
     assert kb.resize_keyboard is True

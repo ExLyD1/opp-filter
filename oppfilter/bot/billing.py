@@ -24,10 +24,12 @@ from aiogram.types import (
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from oppfilter import texts
-from oppfilter.bot.common import get_user, main_kb
+from oppfilter.analytics import track
+from oppfilter.bot.common import get_user, main_kb, user_lang
 from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
+from oppfilter.i18n import t
 from oppfilter.models import ACTIVE, EXPIRED, FREE, Payment, User
 from oppfilter.notify_admin import notify_admins
 
@@ -38,7 +40,7 @@ _settings = get_settings()
 MONTH_SECONDS = 2592000
 
 PLANS = {
-    "month": (texts.INVOICE_TITLE_MONTH, _settings.price_stars_monthly, 30, True),
+    "month": ("INVOICE_TITLE_MONTH", _settings.price_stars_monthly, 30, True),
 }
 
 
@@ -46,12 +48,12 @@ def _fmt(dt: datetime | None) -> str | None:
     return dt.strftime("%d.%m.%Y") if dt else None
 
 
-def billing_keyboard() -> InlineKeyboardMarkup:
+def billing_keyboard(lang: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"⭐ Місяць — {_settings.price_stars_monthly}",
+                    text=t("BILLING_MONTH_BTN", lang, stars=_settings.price_stars_monthly),
                     callback_data="buy:month",
                 )
             ],
@@ -62,8 +64,6 @@ def billing_keyboard() -> InlineKeyboardMarkup:
 async def show_billing(message: Message, user: User) -> None:
     current = now()
     if user.subscription_status == FREE:
-        from oppfilter.i18n import t
-
         await message.answer(t("BILLING_FREE", user.lang))
         return
     if user.subscription_status == "trial":
@@ -77,7 +77,7 @@ async def show_billing(message: Message, user: User) -> None:
 
     await message.answer(
         texts.billing_offer(status, _fmt(until), user.lang),
-        reply_markup=billing_keyboard(),
+        reply_markup=billing_keyboard(user.lang),
     )
 
 
@@ -88,11 +88,18 @@ async def send_invoice(callback: CallbackQuery) -> None:
         await callback.answer()
         return
 
-    title, stars, _days, recurring = PLANS[plan]
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        lang = user.lang if user is not None else "uk"
+        if user is not None:
+            await track(session, user, "invoice_opened")
+
+    _title_key, stars, _days, recurring = PLANS[plan]
+    title = t(_title_key, lang)
     bot = callback.bot
     link = await bot.create_invoice_link(
         title=title,
-        description=texts.INVOICE_DESC,
+        description=t("INVOICE_DESC", lang),
         payload=f"plan:{plan}",
         provider_token="",
         currency="XTR",
@@ -100,7 +107,7 @@ async def send_invoice(callback: CallbackQuery) -> None:
         subscription_period=MONTH_SECONDS if recurring else None,
     )
     await callback.message.answer(
-        texts.INVOICE_DESC,
+        t("INVOICE_DESC", lang),
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [InlineKeyboardButton(text=f"⭐ {stars}", url=link)],
@@ -168,9 +175,12 @@ async def on_paid(message: Message) -> None:
             .on_conflict_do_nothing(index_elements=["telegram_payment_charge_id"])
             .returning(Payment.id)
         )
+        lang = user.lang
         if result.first() is None:
             log.info("duplicate charge %s ignored", payment.telegram_payment_charge_id)
-            await message.answer(texts.payment_ok(_fmt(user.subscription_until) or ""))
+            await message.answer(
+                texts.payment_ok(_fmt(user.subscription_until) or "", lang)
+            )
             return
 
         if user.subscription_status != FREE:
@@ -179,9 +189,10 @@ async def on_paid(message: Message) -> None:
         user.paywall_sent_at = None
         user.renewal_canceled = False
         first_payment = is_first
+        await track(session, user, "payment_succeeded", first=first_payment)
 
-    await message.answer(texts.payment_ok(end.strftime("%d.%m.%Y")))
-    await message.answer(texts.MENU_TITLE, reply_markup=main_kb())
+    await message.answer(texts.payment_ok(end.strftime("%d.%m.%Y"), lang))
+    await message.answer(t("MENU_TITLE", lang), reply_markup=main_kb(lang))
     if first_payment:
         await notify_admins(
             message.bot,
@@ -192,4 +203,5 @@ async def on_paid(message: Message) -> None:
 
 @router.message(Command("paysupport"))
 async def paysupport(message: Message) -> None:
-    await message.answer(texts.PAYSUPPORT, reply_markup=main_kb())
+    lang = await user_lang(message.from_user.id)
+    await message.answer(t("PAYSUPPORT", lang), reply_markup=main_kb(lang))

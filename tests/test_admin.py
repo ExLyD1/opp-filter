@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from oppfilter.admin_stats import collect_stats
-from oppfilter.bot.admin import PAGE, _filter_users, paginate, router
+from oppfilter.bot.admin import PAGE, _filter_users, paginate, router, users_page
 from oppfilter.models import FREE, TRIAL, User
 from tests.factories import make_user
+from tests.fakes.telegram import make_callback
+from tests.handler_support import Recorder, patch_replies
 
 
 def test_admin_router_has_admin_filter():
@@ -59,3 +61,55 @@ async def test_stats_queries_seeded_counts(session):
     data = await collect_stats(session, "all")
     assert data["new_users"] == 2
     assert data["free"] == 1
+
+
+async def _seed_users(session, n: int) -> None:
+    for i in range(n):
+        session.add(make_user(telegram_id=2000 + i, status=TRIAL if i % 2 == 0 else FREE))
+    await session.commit()
+
+
+async def test_users_page_db_pagination(session, monkeypatch):
+    recorder = Recorder()
+    patch_replies(monkeypatch, recorder)
+    await users_page(make_callback(1, "adm:users:0:all"))
+    assert any("Users (0)" in t for t in recorder.texts)
+
+    await _seed_users(session, 1)
+    recorder.texts.clear()
+    recorder.markups.clear()
+    await users_page(make_callback(1, "adm:users:0:all"))
+    assert any("Users (1)" in t for t in recorder.texts)
+
+    # rebuild with 10, 11, 25
+    from sqlalchemy import delete
+
+    await session.execute(delete(User))
+    await session.commit()
+    await _seed_users(session, 10)
+    recorder.markups.clear()
+    recorder.texts.clear()
+    await users_page(make_callback(1, "adm:users:0:all"))
+    labels = recorder.keyboard_labels()
+    assert "Next" not in labels
+
+    await session.execute(delete(User))
+    await session.commit()
+    await _seed_users(session, 11)
+    recorder.markups.clear()
+    await users_page(make_callback(1, "adm:users:0:all"))
+    assert "Next" in recorder.keyboard_labels()
+    recorder.markups.clear()
+    await users_page(make_callback(1, "adm:users:1:all"))
+    assert "Prev" in recorder.keyboard_labels()
+
+    await session.execute(delete(User))
+    await session.commit()
+    await _seed_users(session, 25)
+    recorder.texts.clear()
+    await users_page(make_callback(1, "adm:users:2:all"))
+    assert any("Users (25)" in t for t in recorder.texts)
+    recorder.markups.clear()
+    recorder.texts.clear()
+    await users_page(make_callback(1, "adm:users:0:free"))
+    assert any("Users (12)" in t for t in recorder.texts)

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from oppfilter.clock import now
-from oppfilter.models import TRIAL, User
+from oppfilter.models import TRIAL, User, UserProfile
 from tests.fakes.telegram import make_message
 
 
@@ -87,5 +87,6 @@ def test_entitlement_flips_at_trial_end():
         onboarded_at=t,
         trial_ends_at=t + timedelta(days=7),
     )
+    user.profile = UserProfile(user_id=1, interest_tags=["startups"], birth_year=2006)
     assert user.is_entitled(t + timedelta(days=6))
     assert not user.is_entitled(t + timedelta(days=7, seconds=1))

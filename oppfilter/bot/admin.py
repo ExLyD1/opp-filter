@@ -136,8 +136,16 @@ async def users_page(callback: CallbackQuery) -> None:
     _, _, page_s, chip = callback.data.split(":")
     page = int(page_s)
     async with session_scope() as session:
+        from sqlalchemy.orm import selectinload
+
         users = list(
-            (await session.execute(select(User).order_by(User.created_at.desc()))).scalars()
+            (
+                await session.execute(
+                    select(User)
+                    .options(selectinload(User.profile))
+                    .order_by(User.created_at.desc())
+                )
+            ).scalars()
         )
     filtered = _filter_users(users, chip)
     chunk = paginate(filtered, page)

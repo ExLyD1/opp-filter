@@ -108,12 +108,17 @@ class User(Base):
     def is_entitled(self, now: datetime) -> bool:
         """Whether this user should cost us any AI money right now.
 
-        Precedence: free > active > trial. Onboarding must be complete.
-        Profile/tag checks live in matcher.entitled_users, which loads the profile.
+        Spec 6.1: onboarded, profile with interest tags, not paused, then
+        free > active > trial. Callers must load `profile` first; an unloaded
+        relationship fails closed rather than issuing a lazy query.
         """
         if self.onboarded_at is None:
             return False
         if self.paused:
+            return False
+        profile = self.__dict__.get("profile")
+        tags = getattr(profile, "interest_tags", None) if profile is not None else None
+        if not tags:
             return False
         if self.subscription_status == FREE:
             return True

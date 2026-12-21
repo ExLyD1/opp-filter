@@ -15,11 +15,12 @@ every post that states an age requirement rather than being shown it anyway.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.clock import now as clock_now
 from oppfilter.config import get_settings
 from oppfilter.models import (
     SUBSCRIBED,
@@ -52,8 +53,9 @@ async def shortlist(
     missed run without gaps. The on-demand backfill passes 7 or 14.
     """
     limit = limit or _settings.shortlist_size
-    today = datetime.now(UTC).date()
-    cutoff = datetime.now(UTC) - timedelta(days=since_days)
+    current = clock_now()
+    today = current.date()
+    cutoff = current - timedelta(days=since_days)
     age_range = profile.age_range_on(today)
 
     # the hard age gate
@@ -136,7 +138,12 @@ async def entitled_users(session: AsyncSession) -> list[tuple[User, UserProfile]
         .join(UserProfile, UserProfile.user_id == User.id)
         .where(User.paused.is_(False))
     )
-    return [(u, p) for u, p in rows if u.is_entitled(current) and p.interest_tags]
+    entitled = []
+    for user, profile in rows:
+        user.profile = profile
+        if user.is_entitled(current):
+            entitled.append((user, profile))
+    return entitled
 
 
 def is_quiet_hour(user: User, at: datetime) -> bool:

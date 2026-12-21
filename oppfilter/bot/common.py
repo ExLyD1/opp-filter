@@ -49,6 +49,14 @@ def is_entitled(user: User) -> bool:
     return user.is_entitled(now())
 
 
+async def user_lang(telegram_id: int) -> str:
+    from oppfilter.db import session_scope
+
+    async with session_scope() as session:
+        user = await get_user(session, telegram_id)
+        return user.lang if user is not None else "uk"
+
+
 async def send_long(message: Message, text: str) -> None:
     if len(text) <= TELEGRAM_MESSAGE_LIMIT - 96:
         await message.answer(text)

@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandStart
@@ -34,7 +34,7 @@ from sqlalchemy import select
 from oppfilter import profiles, texts
 from oppfilter.access import claim_grant_on_start
 from oppfilter.analytics import track
-from oppfilter.bot.common import get_user, main_kb
+from oppfilter.bot.common import get_user, main_kb, user_lang
 from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
@@ -107,8 +107,9 @@ async def start(message: Message, state: FSMContext) -> None:
             )
             return
 
+    prompt_lang = normalize_lang(message.from_user.language_code)
     await message.answer(
-        t("LANG_PROMPT", "uk"),
+        t("LANG_PROMPT", prompt_lang),
         reply_markup=language_keyboard(message.from_user.language_code),
     )
     await state.set_state(Onboarding.language)
@@ -122,10 +123,17 @@ async def choose_language(callback: CallbackQuery, state: FSMContext) -> None:
         if user is None:
             await callback.answer()
             return
+        previous = user.lang
         user.lang = lang
         await track(session, user, "language_chosen")
+        if previous != lang:
+            await track(session, user, "language_changed")
         onboarded = user.profile is not None
     if onboarded:
+        try:
+            await callback.message.edit_text(t("LANG_CHANGED", lang))
+        except Exception:
+            log.debug("could not edit language message")
         await callback.message.answer(t("LANG_CHANGED", lang), reply_markup=main_kb(lang))
     else:
         await callback.message.answer(t("WELCOME", lang))
@@ -134,7 +142,7 @@ async def choose_language(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
-async def _download_pdf(bot: Bot, message: Message) -> str | None:
+async def _download_pdf(bot: Bot, message: Message, lang: str) -> str | None:
     """
     Fetch a document and return it base64-encoded, or None if unusable.
 
@@ -146,10 +154,10 @@ async def _download_pdf(bot: Bot, message: Message) -> str | None:
         (doc.file_name or "").lower().endswith(".pdf")
     )
     if not is_pdf:
-        await message.answer(texts.CV_NOT_PDF)
+        await message.answer(t("CV_NOT_PDF", lang))
         return None
     if (doc.file_size or 0) > MAX_CV_BYTES:
-        await message.answer(texts.CV_TOO_BIG)
+        await message.answer(t("CV_TOO_BIG", lang))
         return None
 
     file = await bot.get_file(doc.file_id)
@@ -162,8 +170,9 @@ async def _build_profile(
     message: Message, state: FSMContext, *, text: str, pdf_base64: str | None
 ) -> None:
     """Parse whatever the user gave us into a profile, then move the flow on."""
+    lang = await user_lang(message.from_user.id)
     thinking = await message.answer(
-        texts.CV_THINKING if pdf_base64 else texts.PROFILE_THINKING
+        t("CV_THINKING", lang) if pdf_base64 else t("PROFILE_THINKING", lang)
     )
 
     async with session_scope() as session:
@@ -171,6 +180,8 @@ async def _build_profile(
         if user is None:
             await state.clear()
             return
+        lang = user.lang
+        await track(session, user, "profile_submitted", kind="cv" if pdf_base64 else "text")
 
         data = await profiles.parse_profile(session, text, pdf_base64=pdf_base64)
 
@@ -179,8 +190,9 @@ async def _build_profile(
         # tuned to nothing.
         if not data or not data.get("interest_tags"):
             await thinking.delete()
+            await track(session, user, "profile_parse_failed")
             await message.answer(
-                texts.CV_UNREADABLE if pdf_base64 else texts.PROFILE_FAILED
+                t("CV_UNREADABLE", lang) if pdf_base64 else t("PROFILE_FAILED", lang)
             )
             return
 
@@ -188,10 +200,15 @@ async def _build_profile(
         profiles.apply_to_profile(profile, data, text)
         if profile.id is None:
             session.add(profile)
+        await track(session, user, "profile_parsed_ok")
 
         birth_year = profile.birth_year
         summary = texts.profile_summary(
-            profile.birth_year, profile.city, profile.interest_tags, profile.birth_date
+            profile.birth_year,
+            profile.city,
+            profile.interest_tags,
+            profile.birth_date,
+            lang,
         )
         has_channels = await session.scalar(
             select(UserChannel.id).where(UserChannel.user_id == user.id).limit(1)
@@ -201,14 +218,18 @@ async def _build_profile(
     await message.answer(summary)
 
     if birth_year is None:
-        await message.answer(texts.ASK_BIRTH_YEAR)
+        async with session_scope() as session:
+            user = await get_user(session, message.from_user.id)
+            if user is not None:
+                await track(session, user, "birth_asked")
+        await message.answer(t("ASK_BIRTH_YEAR", lang))
         await state.set_state(Onboarding.birth_year)
         return
 
     await state.clear()
     if has_channels:
         # Re-running the profile from the menu: nothing to set up again.
-        await message.answer(texts.CV_UPDATED, reply_markup=main_kb())
+        await message.answer(t("CV_UPDATED", lang), reply_markup=main_kb(lang))
     else:
         await finish_setup(message)
 
@@ -217,7 +238,8 @@ async def _build_profile(
 async def receive_cv_during_onboarding(
     message: Message, state: FSMContext, bot: Bot
 ) -> None:
-    pdf = await _download_pdf(bot, message)
+    lang = await user_lang(message.from_user.id)
+    pdf = await _download_pdf(bot, message, lang)
     if pdf is None:
         return
     await _build_profile(
@@ -225,16 +247,17 @@ async def receive_cv_during_onboarding(
         state,
         # A caption alongside the CV is real signal -- people use it to say
         # what they are actually looking for.
-        text=(message.caption or "").strip() or "(інформація в резюме)",
+        text=(message.caption or "").strip() or t("CV_IN_FILE", lang),
         pdf_base64=pdf,
     )
 
 
 @router.message(Onboarding.profile, F.text)
 async def receive_bio(message: Message, state: FSMContext) -> None:
+    lang = await user_lang(message.from_user.id)
     text = (message.text or "").strip()
     if len(text) < MIN_BIO_CHARS:
-        await message.answer(texts.PROFILE_FAILED)
+        await message.answer(t("PROFILE_FAILED", lang))
         return
     await _build_profile(message, state, text=text, pdf_base64=None)
 
@@ -245,7 +268,8 @@ _BIRTH_DATE_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
 @router.message(Onboarding.birth_year, F.text)
 async def receive_birth_year(message: Message, state: FSMContext) -> None:
     raw = (message.text or "").strip()
-    current = datetime.now(UTC).year
+    current = now().year
+    lang = await user_lang(message.from_user.id)
 
     birth_date: date | None = None
     year: int | None = None
@@ -262,7 +286,7 @@ async def receive_birth_year(message: Message, state: FSMContext) -> None:
         year = int(raw)
 
     if year is None or not (current - 80 <= year <= current - 10):
-        await message.answer(texts.BAD_BIRTH_YEAR)
+        await message.answer(t("BAD_BIRTH_YEAR", lang))
         return
 
     async with session_scope() as session:
@@ -272,13 +296,14 @@ async def receive_birth_year(message: Message, state: FSMContext) -> None:
             return
         user.profile.birth_year = year
         user.profile.birth_date = birth_date
+        lang = user.lang
         has_channels = await session.scalar(
             select(UserChannel.id).where(UserChannel.user_id == user.id).limit(1)
         )
 
     await state.clear()
     if has_channels:
-        await message.answer(texts.CV_UPDATED, reply_markup=main_kb())
+        await message.answer(t("CV_UPDATED", lang), reply_markup=main_kb(lang))
     else:
         await finish_setup(message)
 
@@ -293,19 +318,20 @@ async def receive_cv_anytime(message: Message, state: FSMContext, bot: Bot) -> N
     """
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
+        lang = user.lang if user is not None else "uk"
     if user is None:
-        await message.answer(texts.WELCOME)
-        await message.answer(texts.ASK_ABOUT)
+        await message.answer(t("WELCOME", lang))
+        await message.answer(t("ASK_ABOUT", lang))
         await state.set_state(Onboarding.profile)
         return
 
-    pdf = await _download_pdf(bot, message)
+    pdf = await _download_pdf(bot, message, lang)
     if pdf is None:
         return
     await _build_profile(
         message,
         state,
-        text=(message.caption or "").strip() or "(інформація в резюме)",
+        text=(message.caption or "").strip() or t("CV_IN_FILE", lang),
         pdf_base64=pdf,
     )
 
@@ -354,9 +380,10 @@ async def activate_pack(callback: CallbackQuery) -> None:
             await callback.answer()
             return
         count, _ = await subscribe_to_pack(session, user.id)
+        lang = user.lang
 
-    await callback.message.edit_text(texts.pack_activated(count))
-    await callback.answer("✅")
+    await callback.message.edit_text(texts.pack_activated(count, lang))
+    await callback.answer("OK")
 
 
 @router.message(Command("menu"))

@@ -38,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from oppfilter import texts
 from oppfilter.bot.common import get_user, main_kb
 from oppfilter.db import session_scope
-from oppfilter.i18n import en, uk
+from oppfilter.i18n import en, t, uk
 from oppfilter.models import (
     FAILED,
     MONITORED,
@@ -50,7 +50,7 @@ from oppfilter.models import (
     UserChannel,
 )
 
-BTN_CHANNELS = {texts.BTN_CHANNELS, uk.STRINGS["BTN_CHANNELS"], en.STRINGS["BTN_CHANNELS"]}
+BTN_CHANNELS = {uk.STRINGS["BTN_CHANNELS"], en.STRINGS["BTN_CHANNELS"]}
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -139,15 +139,19 @@ async def subscribe_channels(
     return result
 
 
-def channels_keyboard(has_pack: bool, has_own: bool) -> InlineKeyboardMarkup:
-    rows = [[InlineKeyboardButton(text=texts.BTN_ADD_CHANNEL, callback_data="ch:add")]]
+def channels_keyboard(has_pack: bool, has_own: bool, lang: str) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=t("BTN_ADD_CHANNEL", lang), callback_data="ch:add")]]
     if not has_pack:
         rows.append(
-            [InlineKeyboardButton(text=texts.BTN_ENABLE_PACK, callback_data="pack:on")]
+            [InlineKeyboardButton(text=t("BTN_ENABLE_PACK", lang), callback_data="pack:on")]
         )
     if has_own:
         rows.append(
-            [InlineKeyboardButton(text=texts.BTN_REMOVE_CHANNEL, callback_data="ch:rm")]
+            [
+                InlineKeyboardButton(
+                    text=t("BTN_REMOVE_CHANNEL", lang), callback_data="ch:rm"
+                )
+            ]
         )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -157,6 +161,7 @@ async def render_channels(message: Message, telegram_id: int) -> None:
         user = await get_user(session, telegram_id)
         if user is None:
             return
+        lang = user.lang
         rows = list(
             (
                 await session.execute(
@@ -184,8 +189,8 @@ async def render_channels(message: Message, telegram_id: int) -> None:
     own = len(rows) - pack
 
     await message.answer(
-        texts.channels_list(names, pack, own),
-        reply_markup=channels_keyboard(has_pack=pack > 0, has_own=own > 0),
+        texts.channels_list(names, pack, own, lang),
+        reply_markup=channels_keyboard(has_pack=pack > 0, has_own=own > 0, lang=lang),
     )
 
 
@@ -196,7 +201,10 @@ async def show_channels(message: Message) -> None:
 
 @router.callback_query(F.data == "ch:add")
 async def ask_for_link(callback: CallbackQuery, state: FSMContext) -> None:
-    await callback.message.answer(texts.ASK_CHANNEL_LINK)
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        lang = user.lang if user is not None else "uk"
+    await callback.message.answer(t("ASK_CHANNEL_LINK", lang))
     await state.set_state(AddChannel.waiting)
     await callback.answer()
 
@@ -206,7 +214,12 @@ async def add_channels(message: Message, state: FSMContext) -> None:
     handles = list(dict.fromkeys(HANDLE_RE.findall(message.text or "")))
     await state.clear()
     if not handles:
-        await message.answer(texts.channels_added([], [], [], []), reply_markup=main_kb())
+        async with session_scope() as session:
+            user = await get_user(session, message.from_user.id)
+            lang = user.lang if user is not None else "uk"
+        await message.answer(
+            texts.channels_added([], [], [], [], lang), reply_markup=main_kb(lang)
+        )
         return
 
     async with session_scope() as session:
@@ -236,11 +249,14 @@ async def add_channels(message: Message, state: FSMContext) -> None:
             await message.answer(t("SLOW_DOWN", user.lang))
             return
         result = await subscribe_channels(session, user, handles)
+        lang = user.lang
         for _handle in result.added + result.pending:
             await track(session, user, "channel_added")
 
     await message.answer(
-        texts.channels_added(result.added, result.pending, result.already, result.failed)
+        texts.channels_added(
+            result.added, result.pending, result.already, result.failed, lang
+        )
     )
     await render_channels(message, message.from_user.id)
 
@@ -253,6 +269,7 @@ async def list_removable(callback: CallbackQuery) -> None:
         if user is None:
             await callback.answer()
             return
+        lang = user.lang
         rows = list(
             (
                 await session.execute(
@@ -273,7 +290,7 @@ async def list_removable(callback: CallbackQuery) -> None:
         return
 
     await callback.message.answer(
-        texts.BTN_REMOVE_CHANNEL,
+        t("BTN_REMOVE_CHANNEL", lang),
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [
@@ -312,7 +329,8 @@ async def remove_channel(callback: CallbackQuery) -> None:
         channel = await session.get(Channel, channel_id)
         if link is not None:
             await session.delete(link)
-        name = (channel.title if channel else None) or "канал"
+        lang = user.lang
+        name = (channel.title if channel else None) or t("CHANNEL_FALLBACK", lang)
 
-    await callback.message.edit_text(texts.channel_removed(name))
-    await callback.answer("✅")
+    await callback.message.edit_text(texts.channel_removed(name, lang))
+    await callback.answer("OK")

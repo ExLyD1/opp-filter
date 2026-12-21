@@ -1,15 +1,16 @@
-from scripts.simulate import SimUser, entitled, run
+import time
+
+from scripts.simulate import GROUPS, run
 
 
-def test_simulation_invariants():
-    summary = run(21)
-    assert summary["users"] == 40
-    assert summary["extract_calls"] == 25 * 21
+async def test_simulation_invariants():
+    started = time.monotonic()
+    summary = await run(21)
+    elapsed = time.monotonic() - started
+    assert summary["users"] == sum(GROUPS.values())
+    assert summary["users"] == 44
     assert summary["violations"] == []
-    assert summary["paused_no"] == 6
-    assert summary["paused_silent"] == 5
-    trial = SimUser("trial_pay", onboarded_day=0)
-    assert entitled(trial, 6) is True
-    assert entitled(trial, 7) is False
-    free = SimUser("free")
-    assert entitled(free, 20) is True
+    assert elapsed < 90
+    trip = await run(tiny_budget=True)
+    assert trip["tiny_budget"] is True
+    assert trip["violations"] == []

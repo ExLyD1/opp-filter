@@ -10,7 +10,7 @@ window, a plan, a card's thumbs up/down.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command
@@ -20,19 +20,23 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy import delete, update
+from sqlalchemy import update
 
 from oppfilter import digest, texts
-from oppfilter.bot.common import get_user, is_entitled, main_kb, send_long
+from oppfilter.analytics import track
+from oppfilter.bot.common import get_user, is_entitled, main_kb, send_long, user_lang
+from oppfilter.clock import now
 from oppfilter.db import session_scope
-from oppfilter.i18n import en, uk
+from oppfilter.i18n import en, t, uk
 from oppfilter.models import DIGEST_SLOTS, Match, User
 
-BTN_HELP = {uk.STRINGS["BTN_HELP"], en.STRINGS["BTN_HELP"], texts.BTN_HELP}
-BTN_PROFILE = {uk.STRINGS["BTN_PROFILE"], en.STRINGS["BTN_PROFILE"], texts.BTN_PROFILE}
-BTN_SETTINGS = {uk.STRINGS["BTN_SETTINGS"], en.STRINGS["BTN_SETTINGS"], texts.BTN_SETTINGS}
-BTN_BILLING = {uk.STRINGS["BTN_BILLING"], en.STRINGS["BTN_BILLING"], texts.BTN_BILLING}
-BTN_BACKFILL = {uk.STRINGS["BTN_BACKFILL"], en.STRINGS["BTN_BACKFILL"], texts.BTN_BACKFILL}
+BTN_HELP = {uk.STRINGS["BTN_HELP"], en.STRINGS["BTN_HELP"]}
+BTN_PROFILE = {uk.STRINGS["BTN_PROFILE"], en.STRINGS["BTN_PROFILE"]}
+BTN_SETTINGS = {uk.STRINGS["BTN_SETTINGS"], en.STRINGS["BTN_SETTINGS"]}
+BTN_BILLING = {uk.STRINGS["BTN_BILLING"], en.STRINGS["BTN_BILLING"]}
+BTN_BACKFILL = {uk.STRINGS["BTN_BACKFILL"], en.STRINGS["BTN_BACKFILL"]}
+
+SLOT_KEYS = {8: "SLOT_MORNING", 14: "SLOT_MIDDAY", 20: "SLOT_EVENING"}
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -43,7 +47,8 @@ BACKFILL_COOLDOWN_HOURS = 24
 @router.message(F.text.in_(BTN_HELP))
 @router.message(Command("help"))
 async def show_help(message: Message) -> None:
-    await message.answer(texts.HELP, reply_markup=main_kb())
+    lang = await user_lang(message.from_user.id)
+    await message.answer(t("HELP", lang), reply_markup=main_kb(lang))
 
 
 @router.message(F.text.in_(BTN_PROFILE))
@@ -51,14 +56,12 @@ async def show_profile(message: Message) -> None:
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
         if user is None or user.profile is None:
-            await message.answer(texts.ASK_ABOUT)
+            lang = user.lang if user is not None else "uk"
+            await message.answer(t("ASK_ABOUT", lang))
             return
-        text = texts.profile_detail(user.profile)
+        text = texts.profile_detail(user.profile, user.lang)
 
     await send_long(message, text)
-
-
-# The Channels screen lives in bot/channels.py, alongside adding and removing.
 
 
 def settings_keyboard(user: User) -> InlineKeyboardMarkup:
@@ -73,14 +76,15 @@ def settings_keyboard(user: User) -> InlineKeyboardMarkup:
     rows = [
         [
             InlineKeyboardButton(
-                text=f"{'✅' if hour in chosen else '⬜'} {emoji} {name} — {hour}:00",
+                text=(
+                    f"{'✅' if hour in chosen else '⬜'} {emoji} "
+                    f"{t(SLOT_KEYS[hour], user.lang)} — {hour}:00"
+                ),
                 callback_data=f"slot:{hour}",
             )
         ]
-        for hour, (emoji, name) in DIGEST_SLOTS.items()
+        for hour, (emoji, _name) in DIGEST_SLOTS.items()
     ]
-    from oppfilter.i18n import t
-
     rows.append(
         [
             InlineKeyboardButton(
@@ -104,13 +108,11 @@ def settings_keyboard(user: User) -> InlineKeyboardMarkup:
 def _settings_text(user: User) -> str:
     chosen = sorted(user.digest_hours or [])
     if not chosen:
-        when = "❌ жодного слоту не обрано"
+        when = t("SETTINGS_NO_SLOT", user.lang)
     else:
         when = "  ".join(
             f"{DIGEST_SLOTS[h][0]} {h}:00" for h in chosen if h in DIGEST_SLOTS
         )
-    from oppfilter.i18n import t
-
     state = (
         t("SETTINGS_PAUSED", user.lang) if user.paused else t("SETTINGS_ACTIVE", user.lang)
     )
@@ -144,7 +146,7 @@ async def toggle_slot(callback: CallbackQuery) -> None:
         await callback.message.edit_text(
             _settings_text(user), reply_markup=settings_keyboard(user)
         )
-    await callback.answer("✅" if hour in chosen else "➖")
+    await callback.answer("OK")
 
 
 @router.callback_query(F.data == "pause:toggle")
@@ -159,7 +161,7 @@ async def toggle_pause(callback: CallbackQuery) -> None:
         await callback.message.edit_text(
             _settings_text(user), reply_markup=settings_keyboard(user)
         )
-    await callback.answer("✅")
+    await callback.answer("OK")
 
 
 @router.message(F.text.in_(BTN_BILLING))
@@ -179,25 +181,28 @@ async def backfill_menu(message: Message) -> None:
         user = await get_user(session, message.from_user.id)
         if user is None:
             return
+        lang = user.lang
         if not is_entitled(user):
-            await message.answer(texts.NOT_ENTITLED)
+            await message.answer(t("NOT_ENTITLED", lang))
             return
         # Cooldown: this is the one user-triggered path that spends money, so
         # it must not be spammable.
-        if user.last_backfill_at and datetime.now(UTC) - user.last_backfill_at < timedelta(
+        if user.last_backfill_at and now() - user.last_backfill_at < timedelta(
             hours=BACKFILL_COOLDOWN_HOURS
         ):
-            await message.answer(texts.BACKFILL_COOLDOWN)
+            await message.answer(t("BACKFILL_COOLDOWN", lang))
             return
 
     await message.answer(
-        texts.BACKFILL_PICK,
+        t("BACKFILL_PICK", lang),
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(text="1 день", callback_data="bf:1"),
-                    InlineKeyboardButton(text="7 днів", callback_data="bf:7"),
-                    InlineKeyboardButton(text="14 днів", callback_data="bf:14"),
+                    InlineKeyboardButton(text=t("BACKFILL_1", lang), callback_data="bf:1"),
+                    InlineKeyboardButton(text=t("BACKFILL_7", lang), callback_data="bf:7"),
+                    InlineKeyboardButton(
+                        text=t("BACKFILL_14", lang), callback_data="bf:14"
+                    ),
                 ]
             ]
         ),
@@ -213,18 +218,19 @@ async def run_backfill(callback: CallbackQuery, bot: Bot) -> None:
             await callback.answer()
             return
         user_id = user.id
+        lang = user.lang
+        await track(session, user, "backfill_used", days=days)
 
-    await callback.message.edit_text(texts.BACKFILL_RUNNING)
+    await callback.message.edit_text(t("BACKFILL_RUNNING", lang))
     sent = await digest.run_backfill(bot, user_id, days)
     if sent == 0:
-        await callback.message.answer(texts.BACKFILL_EMPTY)
+        await callback.message.answer(t("BACKFILL_EMPTY", lang))
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("rate:"))
 async def rating_callback(callback: CallbackQuery) -> None:
     from oppfilter.feedback import save_comment, save_rating, skip_keyboard
-    from oppfilter.i18n import t
 
     value = callback.data.split(":", 1)[1]
     async with session_scope() as session:
@@ -243,6 +249,23 @@ async def rating_callback(callback: CallbackQuery) -> None:
                     reply_markup=skip_keyboard(user.lang),
                 )
     await callback.answer()
+
+
+def _feedback_markup(post_id: int, lang: str, chosen: str) -> InlineKeyboardMarkup:
+    labels = {
+        "up": t("FB_UP", lang),
+        "down": t("FB_DOWN", lang),
+        "applied": t("FB_APPLIED", lang),
+    }
+    row = []
+    for key in ("up", "down", "applied"):
+        prefix = "• " if key == chosen else ""
+        row.append(
+            InlineKeyboardButton(
+                text=f"{prefix}{labels[key]}", callback_data=f"fb:{post_id}:{key}"
+            )
+        )
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 @router.callback_query(F.data.startswith("fb:"))
@@ -271,9 +294,7 @@ async def feedback(callback: CallbackQuery) -> None:
             return
         values: dict = {}
         if mapped == "applied":
-            from oppfilter.clock import now as clock_now
-
-            values["applied_at"] = clock_now()
+            values["applied_at"] = now()
             values["feedback"] = 1
         else:
             values["feedback"] = 1 if mapped == "up" else -1
@@ -285,6 +306,14 @@ async def feedback(callback: CallbackQuery) -> None:
         if result.rowcount == 0:
             await callback.answer("Not your card", show_alert=True)
             return
+        await track(session, user, "card_feedback", value=mapped)
+        lang = user.lang
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=_feedback_markup(int(post_id), lang, mapped)
+        )
+    except Exception:
+        log.debug("could not edit feedback markup")
     await callback.answer("OK")
 
 
@@ -307,8 +336,9 @@ async def checkin_answer(callback: CallbackQuery, bot: Bot) -> None:
 async def language_menu(callback: CallbackQuery) -> None:
     from oppfilter.bot.onboarding import language_keyboard
 
+    lang = await user_lang(callback.from_user.id)
     await callback.message.answer(
-        "Language",
+        t("LANG_PROMPT", lang),
         reply_markup=language_keyboard(callback.from_user.language_code),
     )
     await callback.answer()
@@ -321,9 +351,11 @@ async def resume_from_pause(callback: CallbackQuery) -> None:
         if user:
             user.paused = False
             user.pause_reason = None
-            from oppfilter.analytics import track
-
             await track(session, user, "resumed")
+            lang = user.lang
+        else:
+            lang = "uk"
+    await callback.message.answer(t("MENU_TITLE", lang), reply_markup=main_kb(lang))
     await callback.answer("OK")
 
 
@@ -332,7 +364,6 @@ async def maybe_form_comment(message: Message) -> None:
     from sqlalchemy import select
 
     from oppfilter.feedback import save_comment
-    from oppfilter.i18n import t
     from oppfilter.models import FeedbackForm
 
     async with session_scope() as session:
@@ -355,12 +386,15 @@ async def maybe_form_comment(message: Message) -> None:
 @router.message(Command("delete_me"))
 async def delete_me(message: Message) -> None:
     """Hard-delete everything about this user. Cascades handle the rest."""
+    lang = await user_lang(message.from_user.id)
     async with session_scope() as session:
         user = await get_user(session, message.from_user.id)
         if user is not None:
             from oppfilter.analytics import delete_user_events
+            from oppfilter.bot.admin import hard_delete_user
 
             telegram_id = user.telegram_id
-            await session.execute(delete(User).where(User.id == user.id))
+            lang = user.lang
+            await hard_delete_user(session, user)
             await delete_user_events(session, telegram_id)
-    await message.answer(texts.DELETED)
+    await message.answer(t("DELETED", lang))

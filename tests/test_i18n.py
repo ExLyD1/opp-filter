@@ -9,6 +9,8 @@ from oppfilter.i18n import en, normalize_lang, t, uk
 CYR = re.compile(r"[А-Яа-яЇїІіЄєҐґ]")
 PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 ALLOWED_EN_CYR = ("Можливості", "Українська")
+UK_COMMON = ("профіль", "підписка", "допомога", "канали", "налаштування")
+EN_COMMON = (" the ", " your ", "please", "subscription", "profile")
 
 
 def test_key_sets_identical():
@@ -52,3 +54,16 @@ def test_fallback_and_normalize():
     assert normalize_lang("ru") == "uk"
     assert "Hi" in t("WELCOME", "en")
     assert "Привіт" in t("WELCOME", "uk")
+
+
+def test_leftover_language_heuristic():
+    for key, value in en.STRINGS.items():
+        low = f" {value.lower()} "
+        for word in UK_COMMON:
+            assert word not in low, key
+    for key, value in uk.STRINGS.items():
+        if key in {"LANG_PROMPT", "LANG_EN", "LANG_UK"}:
+            continue
+        low = f" {value.lower()} "
+        for word in EN_COMMON:
+            assert word not in low, f"{key} leftover {word}"

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from aiogram.exceptions import TelegramForbiddenError
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
@@ -79,6 +80,16 @@ async def _recent_feedback(session, user: User) -> bool:
     return row is not None
 
 
+async def _send_user(bot, chat_id: int, text: str, **kwargs) -> None:
+    """Send to a user, honouring TelegramRetryAfter once."""
+    try:
+        await bot.send_message(chat_id, text, **kwargs)
+    except TelegramRetryAfter as exc:
+        log.warning("check-in flood control: sleeping %ss", exc.retry_after)
+        await asyncio.sleep(exc.retry_after)
+        await bot.send_message(chat_id, text, **kwargs)
+
+
 async def checkin_job(bot) -> int:
     settings = get_settings()
     sent = 0
@@ -96,7 +107,7 @@ async def checkin_job(bot) -> int:
         for user in users:
             if user.paused or user.onboarded_at is None:
                 continue
-            if user.subscription_status == ACTIVE and not user.is_entitled(current):
+            if not user.is_entitled(current):
                 continue
             local = _local(user)
             if local.hour < 9 or local.hour >= 21:
@@ -128,7 +139,8 @@ async def checkin_job(bot) -> int:
                 if current - anchor < timedelta(days=settings.checkin_interval_days):
                     continue
                 try:
-                    await bot.send_message(
+                    await _send_user(
+                        bot,
                         user.telegram_id,
                         t("CHECKIN_ASK", user.lang),
                         reply_markup=checkin_keyboard(user),
@@ -146,7 +158,8 @@ async def checkin_job(bot) -> int:
                 days=settings.checkin_reminder_after_days
             ):
                 try:
-                    await bot.send_message(
+                    await _send_user(
+                        bot,
                         user.telegram_id,
                         t("CHECKIN_REMINDER", user.lang),
                         reply_markup=checkin_keyboard(user),
