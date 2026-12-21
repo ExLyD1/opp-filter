@@ -13,8 +13,9 @@ COPY migrations/ ./migrations/
 COPY oppfilter/ ./oppfilter/
 COPY scripts/ ./scripts/
 
-# Telethon writes its session here; mounted as a volume so a login survives
-# container rebuilds. Losing it means re-doing the interactive phone login.
-RUN mkdir -p /app/sessions
+RUN mkdir -p /app/sessions \
+    && useradd --create-home --uid 10001 appuser \
+    && chown -R appuser:appuser /app
+USER appuser
 
 CMD ["python", "-m", "oppfilter.worker"]
