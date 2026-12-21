@@ -53,11 +53,11 @@ FREE = "free"
 # A fixed set rather than a free hour picker -- three labelled choices fit on
 # screen and need no explaining, where twelve numbered buttons do.
 DIGEST_SLOTS: dict[int, tuple[str, str]] = {
-    9: ("🌅", "Ранок"),
+    8: ("🌅", "Ранок"),
     14: ("☀️", "День"),
     20: ("🌙", "Вечір"),
 }
-DEFAULT_DIGEST_HOURS = tuple(DIGEST_SLOTS)
+DEFAULT_DIGEST_HOURS = (8, 20)
 
 
 class User(Base):
@@ -339,6 +339,7 @@ class PostAnalysis(Base):
 
     topic_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     description_uk: Mapped[str | None] = mapped_column(Text)
+    description_en: Mapped[str | None] = mapped_column(Text)
     apply_url: Mapped[str | None] = mapped_column(Text)
 
     taxonomy_version: Mapped[int] = mapped_column(Integer, default=1)
@@ -405,6 +406,7 @@ class Match(Base):
 
     # 1 = thumbs up, -1 = thumbs down. Collected from MVP, used from V2.
     feedback: Mapped[int | None] = mapped_column(Integer)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         # No user is ever notified twice about the same post -- including
@@ -515,6 +517,77 @@ class AccessGrant(Base):
             postgresql_where="revoked_at IS NULL AND telegram_id IS NOT NULL",
         ),
     )
+
+
+class Checkin(Base):
+    __tablename__ = "checkins"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    round: Mapped[int] = mapped_column(Integer)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answer: Mapped[str | None] = mapped_column(String(8))
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "uq_checkins_one_open",
+            "user_id",
+            unique=True,
+            postgresql_where="resolved_at IS NULL",
+        ),
+    )
+
+
+class UserEvent(Base):
+    __tablename__ = "user_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    telegram_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    event: Mapped[str] = mapped_column(String(48))
+    props: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    __table_args__ = (Index("ix_user_events_event_created", "event", "created_at"),)
+
+
+class FeedbackForm(Base):
+    __tablename__ = "feedback_forms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    rating: Mapped[int | None] = mapped_column(Integer)
+    comment: Mapped[str | None] = mapped_column(Text)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FsmState(Base):
+    __tablename__ = "fsm_state"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    state: Mapped[str | None] = mapped_column(String(128))
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeat"
+
+    job: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
 
 
 class WorkerState(Base):
