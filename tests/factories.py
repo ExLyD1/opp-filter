@@ -36,6 +36,7 @@ def make_user(
         lang=lang,
         subscription_status=status,
         paused=paused,
+        onboarded_at=t,
         trial_ends_at=(t + timedelta(days=trial_days)) if status == TRIAL else None,
         subscription_until=(t + timedelta(days=30)) if status == ACTIVE else None,
         digest_hours=list(DEFAULT_DIGEST_HOURS),

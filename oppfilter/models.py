@@ -47,6 +47,7 @@ class Base(DeclarativeBase):
 TRIAL = "trial"
 ACTIVE = "active"
 EXPIRED = "expired"
+FREE = "free"
 
 # The digest slots a user can toggle: local hour -> (emoji, Ukrainian label).
 # A fixed set rather than a free hour picker -- three labelled choices fit on
@@ -64,14 +65,22 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    username: Mapped[str | None] = mapped_column(String(64), index=True)
+    display_name: Mapped[str | None] = mapped_column(String(128))
     lang: Mapped[str] = mapped_column(String(8), default="uk")
     tz: Mapped[str] = mapped_column(String(64), default="Europe/Kyiv")
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subscription_status: Mapped[str] = mapped_column(String(16), default=TRIAL)
+    pause_reason: Mapped[str | None] = mapped_column(String(16))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    renewal_canceled: Mapped[bool] = mapped_column(Boolean, default=False)
+    paywall_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Paid through. Denormalised from the latest payment so entitlement is a
     # column comparison rather than a per-user query -- entitled_users() runs
@@ -97,9 +106,17 @@ class User(Base):
     )
 
     def is_entitled(self, now: datetime) -> bool:
-        """Whether this user should cost us any AI money right now."""
+        """Whether this user should cost us any AI money right now.
+
+        Precedence: free > active > trial. Onboarding must be complete.
+        Profile/tag checks live in matcher.entitled_users, which loads the profile.
+        """
+        if self.onboarded_at is None:
+            return False
         if self.paused:
             return False
+        if self.subscription_status == FREE:
+            return True
         if self.subscription_status == ACTIVE:
             return self.subscription_until is not None and self.subscription_until > now
         if self.subscription_status == TRIAL:
@@ -400,10 +417,13 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     plan: Mapped[str] = mapped_column(String(32))
+    is_recurring: Mapped[bool] = mapped_column(Boolean, default=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stars: Mapped[int] = mapped_column(Integer)
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -462,6 +482,39 @@ class ChannelJoinLog(Base):
     )
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class AccessGrant(Base):
+    __tablename__ = "access_grants"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str | None] = mapped_column(String(64))
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "uq_access_grants_username_active",
+            "username",
+            unique=True,
+            postgresql_where="revoked_at IS NULL AND username IS NOT NULL",
+        ),
+        Index(
+            "uq_access_grants_telegram_id_active",
+            "telegram_id",
+            unique=True,
+            postgresql_where="revoked_at IS NULL AND telegram_id IS NOT NULL",
+        ),
+    )
 
 
 class WorkerState(Base):

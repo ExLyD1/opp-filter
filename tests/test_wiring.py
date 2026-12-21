@@ -118,6 +118,7 @@ async def test_backfill_loads_profile_eagerly(session):
         subscription_status=ACTIVE,
         subscription_until=NOW + timedelta(days=30),
         trial_ends_at=NOW + timedelta(days=30),
+        onboarded_at=NOW,
     )
     session.add(user)
     await session.flush()
@@ -135,6 +136,7 @@ async def test_backfill_skips_lapsed_user(session):
         telegram_id=2003,
         subscription_status="expired",
         trial_ends_at=NOW - timedelta(days=5),
+        onboarded_at=NOW,
     )
     session.add(user)
     await session.flush()
