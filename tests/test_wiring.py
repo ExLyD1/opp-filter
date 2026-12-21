@@ -15,9 +15,21 @@ from aiogram import Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from oppfilter import digest
+from oppfilter.clock import now as clock_now
 from oppfilter.models import ACTIVE, User, UserProfile
+from tests.factories import make_user
+from tests.fakes.telegram import FakeBot
 
 NOW = datetime.now(UTC)
+
+
+def test_clock_and_factories_are_wired():
+    """Phase 0 scaffolding is imported by the existing suite, not only by fake tests."""
+    user = make_user(telegram_id=4242)
+    bot = FakeBot()
+    assert user.telegram_id == 4242
+    assert clock_now().tzinfo is not None
+    assert bot.texts == []
 
 
 def test_every_module_imports():

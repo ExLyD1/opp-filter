@@ -17,3 +17,12 @@ Baseline (2026-12-21, Docker unavailable, Postgres 16 on localhost:5432, db `opp
 - `git ls-files | grep -Ei "\.env$|tdata|\.session|sessions/"` → empty
 - `git check-ignore -v` confirms `.env`, `tdata/`, `sessions/`, `*.session`, `*.session-journal`, `run.log`, `.grok/`, `.env.monitor`, `.session-string`
 - History scan: no secret files were ever tracked. `api_hash` appears only as a field/variable name in source, never as a committed secret file. Owner still re-checks on the machine that holds the real files (H8).
+
+## M0.2 — Test fakes and clock
+
+Plan: add `oppfilter/clock.py`, `tests/fakes/{telegram,telethon,llm}.py`, `tests/factories.py`, and `tests/test_fakes.py`. Wire factories/fakes into `tests/test_wiring.py`.
+
+Gate:
+- `ruff check .` → pass
+- `ruff format --check .` → pass
+- `pytest -q` → 68 passed

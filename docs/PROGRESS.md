@@ -6,7 +6,7 @@ milestone TEST GATE passed. `[H]` when the remaining part needs a human
 
 ## Phase 0 — Recon, safety, test scaffolding
 - [x] M0.1 Branch, secrets hygiene, baseline
-- [ ] M0.2 Test fakes and clock
+- [x] M0.2 Test fakes and clock
 - [ ] M0.3 Config consolidation
 
 ## Phase 1 — New monitoring account + collector hardening
