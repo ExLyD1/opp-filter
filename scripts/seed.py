@@ -25,6 +25,24 @@ from oppfilter.models import MONITORED, MTPROTO, Channel, Taxonomy
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def load_handles_from_text(path: Path) -> list[str]:
+    """Load handles from a plain text file: comments, blanks, @, t.me/, duplicates."""
+    seen: set[str] = set()
+    handles: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = line.removeprefix("https://").removeprefix("http://")
+        line = line.removeprefix("t.me/").removeprefix("telegram.me/")
+        line = line.lstrip("@").strip().strip("/")
+        if not line or line in seen:
+            continue
+        seen.add(line)
+        handles.append(line)
+    return handles
+
+
 def _prototype_channels() -> list[str]:
     """Channel handles from prototype/channels.py, if it is still there."""
     try:
@@ -71,7 +89,10 @@ async def seed_taxonomy() -> None:
 
 
 async def seed_channels() -> None:
-    handles = _prototype_channels()
+    pack_file = ROOT / "channels_pack.txt"
+    handles = (
+        load_handles_from_text(pack_file) if pack_file.exists() else _prototype_channels()
+    )
     cursors = _prototype_cursors()
     if not handles:
         return
