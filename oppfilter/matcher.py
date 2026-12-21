@@ -128,13 +128,15 @@ async def entitled_users(session: AsyncSession) -> list[tuple[User, UserProfile]
     subscription costs exactly nothing per day. Their channels and profile
     stay intact -- resubscribing is a status flip, not a re-onboarding.
     """
-    now = datetime.now(UTC)
+    from oppfilter.clock import now as clock_now
+
+    current = clock_now()
     rows = await session.execute(
         select(User, UserProfile)
         .join(UserProfile, UserProfile.user_id == User.id)
         .where(User.paused.is_(False))
     )
-    return [(u, p) for u, p in rows if u.is_entitled(now) and p.interest_tags]
+    return [(u, p) for u, p in rows if u.is_entitled(current) and p.interest_tags]
 
 
 def is_quiet_hour(user: User, at: datetime) -> bool:

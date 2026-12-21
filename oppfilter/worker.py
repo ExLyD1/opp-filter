@@ -17,25 +17,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-from datetime import UTC, datetime
 
 from aiogram import Bot
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from oppfilter import collector, digest, extractor
+from oppfilter.clock import now
 from oppfilter.config import get_settings
+from oppfilter.heartbeat import mark_error, mark_ok
+from oppfilter.logging_setup import setup_logging as configure_logging
 
 log = logging.getLogger(__name__)
 _settings = get_settings()
+_fail_ticks: dict[str, int] = {}
+bot_holder: dict = {}
 
 
 def setup_logging() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-    )
-    # Telethon logs every raw MTProto request at INFO, which drowns everything.
-    logging.getLogger("telethon").setLevel(logging.WARNING)
+    configure_logging(_settings.log_level)
 
 
 async def _safe(name: str, factory) -> None:
@@ -47,8 +46,20 @@ async def _safe(name: str, factory) -> None:
     """
     try:
         await factory()
-    except Exception:
+        _fail_ticks[name] = 0
+        await mark_ok(name)
+    except Exception as exc:
         log.exception("scheduled job %s failed", name)
+        _fail_ticks[name] = _fail_ticks.get(name, 0) + 1
+        await mark_error(name, str(exc))
+        if _fail_ticks[name] >= 3:
+            from oppfilter.notify_admin import notify_admins
+
+            await notify_admins(
+                bot_holder.get("bot"),
+                f"Job {name} failed 3 ticks in a row",
+                dedup_key=f"jobfail:{name}",
+            )
 
 
 async def main() -> None:
@@ -59,6 +70,7 @@ async def main() -> None:
     require_known_model(_settings.model)
 
     bot = Bot(token=_settings.bot_token)
+    bot_holder["bot"] = bot
     scheduler = AsyncIOScheduler(timezone="UTC")
     monitor = None
     try:
@@ -81,13 +93,39 @@ async def main() -> None:
     async def digest_job() -> None:
         await _safe("digest", lambda: digest.run_digests(bot))
 
+    async def checkin_job() -> None:
+        from oppfilter.checkins import checkin_job as run_checkins
+
+        await _safe("checkin", lambda: run_checkins(bot))
+
+    async def form_job() -> None:
+        from oppfilter.feedback import form_job as run_forms
+
+        await _safe("forms", lambda: run_forms(bot))
+
+    async def alerts_job() -> None:
+        from oppfilter.alerts import push_health_alerts
+
+        await _safe("alerts", lambda: push_health_alerts(bot))
+
+    async def retention_job() -> None:
+        from oppfilter.analytics import purge_old_events
+        from oppfilter.db import session_scope
+
+        async def _purge():
+            async with session_scope() as session:
+                await purge_old_events(session)
+
+        await _safe("retention", _purge)
+
     scheduler.add_job(
         collect_job,
         "interval",
         minutes=_settings.collect_interval_minutes,
         max_instances=1,
         coalesce=True,
-        next_run_time=datetime.now(UTC),  # sweep at boot, not in 30 min
+        next_run_time=now(),  # sweep at boot, not in 30 min
+        jitter=300,
         id="collect",
     )
 
@@ -111,6 +149,30 @@ async def main() -> None:
         max_instances=1,
         coalesce=True,
         id="digest",
+    )
+
+    scheduler.add_job(
+        checkin_job,
+        "cron",
+        minute=15,
+        max_instances=1,
+        coalesce=True,
+        id="checkin",
+    )
+    scheduler.add_job(
+        form_job, "cron", minute=25, max_instances=1, coalesce=True, id="forms"
+    )
+    scheduler.add_job(
+        alerts_job, "interval", minutes=30, max_instances=1, coalesce=True, id="alerts"
+    )
+    scheduler.add_job(
+        retention_job,
+        "cron",
+        hour=3,
+        minute=0,
+        max_instances=1,
+        coalesce=True,
+        id="retention",
     )
 
     scheduler.start()

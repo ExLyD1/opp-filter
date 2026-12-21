@@ -12,21 +12,36 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import UTC, date, datetime
+from datetime import date
 
 from anthropic import AsyncAnthropic
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.models import AiUsage
 from oppfilter.pricing import estimate_usd
 
 log = logging.getLogger(__name__)
 _settings = get_settings()
+_client: AsyncAnthropic | None = None
 
-client = AsyncAnthropic(api_key=_settings.anthropic_api_key)
+
+def get_client() -> AsyncAnthropic:
+    global _client
+    if _client is None:
+        _client = AsyncAnthropic(api_key=_settings.anthropic_api_key)
+    return _client
+
+
+class _ClientProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_client(), name)
+
+
+client = _ClientProxy()
 
 _ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -224,7 +239,7 @@ async def record_usage(
     )
 
     stmt = pg_insert(AiUsage).values(
-        day=datetime.now(UTC).date(),
+        day=now().date(),
         stage=stage,
         model=model,
         calls=calls,
@@ -260,7 +275,7 @@ async def record_usage(
 async def spent_today(session: AsyncSession) -> float:
     """Total USD recorded across all stages today."""
     total = await session.scalar(
-        select(func.sum(AiUsage.usd)).where(AiUsage.day == datetime.now(UTC).date())
+        select(func.sum(AiUsage.usd)).where(AiUsage.day == now().date())
     )
     return float(total or 0)
 
@@ -303,8 +318,8 @@ async def complete(
     if not await budget_available(session):
         return None
     try:
-        response = await client.messages.create(
-            model=_settings.model,
+        response = await get_client().messages.create(
+            model=_settings.stage_model(stage),
             max_tokens=max_tokens,
             system=[
                 {

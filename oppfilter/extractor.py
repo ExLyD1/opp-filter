@@ -37,6 +37,7 @@ log = logging.getLogger(__name__)
 _settings = get_settings()
 
 MAX_POST_CHARS = 4000  # long posts are ads or digests; the tail adds nothing
+HARD_POST_CAP = 20000  # spec: posts over 20k chars are truncated before the model
 
 # Anthropic's Batches API targets same-day, sometimes-24h turnaround. Past
 # that a batch is stuck rather than merely slow, and its posts must be freed
@@ -102,7 +103,8 @@ array holding exactly one object per message, in order."""
 def _fmt_posts(posts: list[Post]) -> str:
     """Number posts for the prompt. Numbering is 1-based to match "i"."""
     return "\n\n".join(
-        f"MESSAGE {n}:\n{p.raw_text[:MAX_POST_CHARS]}" for n, p in enumerate(posts, start=1)
+        f"MESSAGE {n}:\n{(p.raw_text or '')[:HARD_POST_CAP][:MAX_POST_CHARS]}"
+        for n, p in enumerate(posts, start=1)
     )
 
 
