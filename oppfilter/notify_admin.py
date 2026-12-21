@@ -21,9 +21,10 @@ async def notify_admins(
     min_interval: timedelta | None = None,
 ) -> int:
     settings = get_settings()
-    if dedup_key and min_interval is not None:
+    if dedup_key:
+        interval = min_interval if min_interval is not None else timedelta(hours=6)
         prev = _last_sent.get(dedup_key)
-        if prev is not None and now() - prev < min_interval:  # type: ignore[operator]
+        if prev is not None and now() - prev < interval:  # type: ignore[operator]
             return 0
     sent = 0
     kwargs = {}
