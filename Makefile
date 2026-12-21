@@ -1,4 +1,4 @@
-.PHONY: help build up down logs migrate revision seed login test lint format cost psql spend reset
+.PHONY: help build up down logs migrate revision seed login test lint format cost psql spend reset backup-db
 
 DB_URL := postgresql+asyncpg://oppfilter:oppfilter_dev@db:5432/oppfilter
 TEST_DB_URL := postgresql+asyncpg://oppfilter:oppfilter_dev@db:5432/oppfilter_test
@@ -54,6 +54,9 @@ spend:  ## Show AI spend by day and stage
 	docker compose exec -T db psql -U oppfilter -d oppfilter -c \
 		"SELECT day, stage, calls, items, tokens_in, tokens_out, round(usd,4) AS usd \
 		 FROM ai_usage ORDER BY day DESC, stage;"
+
+backup-db:  ## Dump Postgres (Railway: railway run pg_dump)
+	docker compose exec -T db pg_dump -U oppfilter oppfilter > backup.sql
 
 reset:  ## Drop the database and re-migrate (destructive)
 	docker compose down -v
