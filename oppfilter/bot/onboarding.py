@@ -25,17 +25,22 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
 )
 from sqlalchemy import select
 
 from oppfilter import profiles, texts
 from oppfilter.access import claim_grant_on_start
+from oppfilter.analytics import track
 from oppfilter.bot.common import get_user, main_kb
 from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
-from oppfilter.models import TRIAL, User, UserChannel, UserProfile
+from oppfilter.i18n import normalize_lang, t
+from oppfilter.models import FREE, TRIAL, User, UserChannel, UserProfile
+from oppfilter.notify_admin import notify_admins
 from oppfilter.packs import subscribe_to_pack
 
 log = logging.getLogger(__name__)
@@ -54,8 +59,17 @@ MIN_USEFUL_PROFILE_FIELDS = 1
 
 
 class Onboarding(StatesGroup):
+    language = State()
     profile = State()
     birth_year = State()
+
+
+def language_keyboard(language_code: str | None) -> InlineKeyboardMarkup:
+    uk_first = normalize_lang(language_code) == "uk"
+    uk_btn = InlineKeyboardButton(text=t("LANG_UK", "uk"), callback_data="lang:uk")
+    en_btn = InlineKeyboardButton(text=t("LANG_EN", "en"), callback_data="lang:en")
+    row = [uk_btn, en_btn] if uk_first else [en_btn, uk_btn]
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 @router.message(CommandStart())
@@ -65,7 +79,7 @@ async def start(message: Message, state: FSMContext) -> None:
         if user is None:
             user = User(
                 telegram_id=message.from_user.id,
-                lang=(message.from_user.language_code or "uk")[:8],
+                lang=normalize_lang(message.from_user.language_code),
                 subscription_status=TRIAL,
                 trial_ends_at=None,
                 onboarded_at=None,
@@ -74,17 +88,50 @@ async def start(message: Message, state: FSMContext) -> None:
             )
             session.add(user)
             await session.flush()
-        await claim_grant_on_start(session, message.from_user)
+        was_free = user is not None and user.subscription_status == FREE
+        claimed = await claim_grant_on_start(session, message.from_user)
         user = await get_user(session, message.from_user.id)
+        await track(session, user, "start")
+        if claimed is not None and claimed.subscription_status == FREE and not was_free:
+            await track(session, claimed, "grant_claimed")
+            bot = getattr(message, "bot", None)
+            if bot is not None:
+                await notify_admins(
+                    bot,
+                    f"@{claimed.username or claimed.telegram_id} joined with free access",
+                    dedup_key=f"grant_claimed:{claimed.telegram_id}",
+                )
         if user is not None and user.profile is not None:
-            # Returning user -- don't re-run onboarding over their profile.
-            await message.answer(texts.MENU_TITLE, reply_markup=main_kb())
+            await message.answer(
+                t("MENU_TITLE", user.lang), reply_markup=main_kb(user.lang)
+            )
             return
 
-    # Two messages, not three: what this is, then what to do about it.
-    await message.answer(texts.WELCOME)
-    await message.answer(texts.ASK_ABOUT)
-    await state.set_state(Onboarding.profile)
+    await message.answer(
+        t("LANG_PROMPT", "uk"),
+        reply_markup=language_keyboard(message.from_user.language_code),
+    )
+    await state.set_state(Onboarding.language)
+
+
+@router.callback_query(F.data.in_({"lang:uk", "lang:en"}))
+async def choose_language(callback: CallbackQuery, state: FSMContext) -> None:
+    lang = normalize_lang(callback.data.split(":", 1)[1])
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        if user is None:
+            await callback.answer()
+            return
+        user.lang = lang
+        await track(session, user, "language_chosen")
+        onboarded = user.profile is not None
+    if onboarded:
+        await callback.message.answer(t("LANG_CHANGED", lang), reply_markup=main_kb(lang))
+    else:
+        await callback.message.answer(t("WELCOME", lang))
+        await callback.message.answer(t("ASK_ABOUT", lang))
+        await state.set_state(Onboarding.profile)
+    await callback.answer()
 
 
 async def _download_pdf(bot: Bot, message: Message) -> str | None:
@@ -281,15 +328,20 @@ async def finish_setup(message: Message) -> None:
         current = now()
         if user.onboarded_at is None:
             user.onboarded_at = current
+        started_trial = False
         if user.subscription_status == TRIAL and user.trial_ends_at is None:
             user.trial_ends_at = current + timedelta(days=_settings.trial_days)
+            started_trial = True
+        lang = user.lang
+        await track(session, user, "onboarding_completed")
+        if started_trial:
+            await track(session, user, "trial_started")
 
     hours = ",".join(str(h) for h in (_settings.default_digest_hour_list or [8, 20]))
-    await message.answer(texts.pack_activated(count))
+    await message.answer(texts.pack_activated(count, lang))
     await message.answer(
-        texts.trial_notice(_settings.trial_days)
-        + f"\n\nДайджести: {hours}. Якщо нічого не підходить — нічого не надсилаю.",
-        reply_markup=main_kb(),
+        texts.trial_notice(_settings.trial_days, lang, hours),
+        reply_markup=main_kb(lang),
     )
 
 
@@ -310,4 +362,7 @@ async def activate_pack(callback: CallbackQuery) -> None:
 @router.message(Command("menu"))
 async def menu(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.answer(texts.MENU_TITLE, reply_markup=main_kb())
+    async with session_scope() as session:
+        user = await get_user(session, message.from_user.id)
+        lang = user.lang if user else "uk"
+    await message.answer(t("MENU_TITLE", lang), reply_markup=main_kb(lang))

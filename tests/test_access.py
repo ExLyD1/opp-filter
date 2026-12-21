@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from oppfilter.clock import now
 from oppfilter.models import TRIAL, User
-from tests.fakes.telegram import FakeBot, make_message
+from tests.fakes.telegram import make_message
 
 
 async def test_start_does_not_begin_trial(session):
@@ -50,7 +50,6 @@ async def test_finish_setup_starts_trial_once(session):
     from oppfilter.config import get_settings
     from oppfilter.db import session_scope
     from oppfilter.models import UserProfile
-    from tests.fakes.telegram import FakeBot
 
     async with session_scope() as s:
         user = User(telegram_id=7002, subscription_status=TRIAL)

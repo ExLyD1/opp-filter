@@ -62,7 +62,9 @@ def billing_keyboard() -> InlineKeyboardMarkup:
 async def show_billing(message: Message, user: User) -> None:
     current = now()
     if user.subscription_status == FREE:
-        await message.answer("Free access is active. No payment is required.")
+        from oppfilter.i18n import t
+
+        await message.answer(t("BILLING_FREE", user.lang))
         return
     if user.subscription_status == "trial":
         status, until = "trial", user.trial_ends_at
@@ -74,7 +76,7 @@ async def show_billing(message: Message, user: User) -> None:
         status, until = user.subscription_status, user.subscription_until
 
     await message.answer(
-        texts.billing_offer(status, _fmt(until)),
+        texts.billing_offer(status, _fmt(until), user.lang),
         reply_markup=billing_keyboard(),
     )
 
