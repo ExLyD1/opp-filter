@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from oppfilter import matcher, notifier, ranker
+from oppfilter.clock import now
 from oppfilter.db import session_scope
 from oppfilter.models import User, UserProfile
 
@@ -66,9 +67,6 @@ async def run_digests(bot: Bot) -> int:
     served = 0
     async with session_scope() as session:
         candidates = await matcher.entitled_users(session)
-    if not candidates:
-        return 0
-
     for user, profile in candidates:
         local = _local_now(user)
         if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
@@ -81,9 +79,43 @@ async def run_digests(bot: Bot) -> int:
         except Exception:
             log.exception("digest failed for user_id=%s", user.id)
 
+    await send_paywalls(bot)
     if served:
         log.info("run_digests: served %d user(s)", served)
     return served
+
+
+async def send_paywalls(bot: Bot) -> int:
+    """One paywall message per expiry event for onboarded, non-entitled users."""
+    from sqlalchemy import select
+
+    from oppfilter.models import FREE
+    from oppfilter.notifier import _send
+
+    sent = 0
+    current = now()
+    async with session_scope() as session:
+        users = list((await session.execute(select(User))).scalars())
+        for user in users:
+            if user.onboarded_at is None or user.paused:
+                continue
+            if user.subscription_status == FREE:
+                continue
+            if user.is_entitled(current):
+                continue
+            if user.paywall_sent_at is not None:
+                continue
+            from oppfilter import texts
+
+            ok = await _send(
+                bot,
+                user.telegram_id,
+                texts.PAYWALL,
+            )
+            if ok:
+                user.paywall_sent_at = current
+                sent += 1
+    return sent
 
 
 async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
@@ -103,7 +135,7 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         )
         if user is None or user.profile is None:
             return 0
-        if not user.is_entitled(datetime.now(UTC)):
+        if not user.is_entitled(now()):
             return 0
 
         rows = await matcher.shortlist(
