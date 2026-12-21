@@ -54,13 +54,15 @@ def test_bot_routers_assemble():
     aiogram raises if the same router is included twice or a handler filter is
     malformed.
     """
-    from oppfilter.bot import billing, menu, onboarding
+    from oppfilter.bot import admin, billing, channels, menu, onboarding
 
     dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(admin.router)
     dp.include_router(onboarding.router)
+    dp.include_router(channels.router)
     dp.include_router(billing.router)
     dp.include_router(menu.router)
-    assert len(dp.sub_routers) == 3
+    assert len(dp.sub_routers) == 5
 
 
 def test_main_keyboard_is_persistent_and_complete():
