@@ -69,6 +69,15 @@ history — it is a migration, not a config tweak.
 
 ---
 
+## Access, language, and admin
+
+- Trial is 7 days and starts when onboarding completes, not at `/start`.
+- Free access is granted only by the admin (`/admin` → Grant free, or `/grant @name`).
+- After the trial, a monthly Telegram Stars subscription is required. Profile and channels stay if it lapses.
+- Users choose Ukrainian or English on first `/start` and can switch in Settings.
+- Weekly check-ins pause idle free users. Paid users keep the period they already paid for.
+- See [docs/ADMIN_GUIDE.md](docs/ADMIN_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## Setup
 
 Requires Docker. Everything runs in containers, including Postgres, so the host

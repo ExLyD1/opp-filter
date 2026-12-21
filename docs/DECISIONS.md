@@ -30,6 +30,18 @@ Existing tests assumed a 3-day trial starting at /start. The spec changes this t
 
 A hard-deleted user who /starts again is a new user and gets a new trial. The admin confirm text says to pause instead if the owner wants to block them.
 
+## 2026-12-21 — Combined remaining schema migration
+
+The spec asked for per-milestone migrations B–E. Remaining columns and tables after access (checkins, user_events, feedback_forms, fsm_state, worker_heartbeat, matches.applied_at, post_analyses.description_en, digest default rewrite) landed in one revision `a99rest` so the scratch DB could move forward. Upgrade/downgrade/upgrade on `oppfilter_migrate` passed.
+
+## 2026-12-21 — Check-in skip after recent card feedback
+
+A user who pressed a digest-card feedback button in the last 3 days skips the next check-in round. Recorded as the spec SHOULD.
+
+## 2026-12-21 — Paid check-in behaviour
+
+ASSUMPTION flag `CHECKIN_PAID_BEHAVIOR=keep_until_period_end`: a paid user who says No or goes silent keeps delivery until `subscription_until`; auto-renew is cancelled with `editUserStarSubscription`.
+
 ## 2026-12-21 — Telegram Bot API subscription_period
 
 Official docs at https://core.telegram.org/bots/api (Bot API 10.5, fetched 2026-12-21): `subscription_period` is documented on `createInvoiceLink`, not on `sendInvoice`. `editUserStarSubscription` exists. Recurring monthly invoices therefore use `createInvoiceLink` plus an inline URL button. See M2.5.
