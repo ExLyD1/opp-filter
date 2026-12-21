@@ -6,6 +6,9 @@ prototype/profile_local.py
 # Secrets and sessions. A .session file is equivalent to full access to the
 # Telegram account that created it -- never commit one.
 .env
+.env.monitor
+.session-string
+tdata/
 sessions/
 *.session
 *.session-journal
@@ -17,3 +20,4 @@ venv/
 
 # Local tool config, not project config
 .claude/
+.grok/
