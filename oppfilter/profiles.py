@@ -138,7 +138,7 @@ async def parse_profile(
         stage="profile",
         system=SYSTEM_PROMPT,
         content=content,
-        max_tokens=1200,
+        max_tokens=3000,
     )
     if response is None:
         return {}
