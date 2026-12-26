@@ -91,12 +91,15 @@ One-off commands: `railway run <cmd>` or the service shell in the dashboard.
 
 ## Smoke test
 
-- `/start` asks for language, then profile.
+- `/start` asks for language, Ukrainian first and default, then profile. Ignoring the picker continues in Ukrainian.
+- New users get `lang=uk` regardless of Telegram `language_code`.
 - Trial starts only after onboarding completes, and lasts `TRIAL_DAYS`.
-- Admin `/admin` is silent for non-admins.
+- Main menu: Профіль, Канали, Що я пропустив, Сповіщення, Підписка, Налаштування, Зворотний зв'язок. `/help` still works. Old labels `⚙️ Сповіщення` and `❓ Допомога` are accepted for one release.
+- Admin `/admin` is silent for non-admins. The panel is Ukrainian.
 - Worker logs show collect/extract without a second Telegram client.
-- A free grant via `/admin` → Grant free makes the friend entitled after `/start`.
+- A free grant via `/admin` → Видати доступ makes the friend entitled after `/start`.
 - Paywall appears once after trial expiry.
+- Feedback does not require a subscription. Apply the `feedback_messages` migration with `alembic upgrade head`.
 
 ## Rotate secrets
 

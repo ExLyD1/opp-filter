@@ -75,9 +75,14 @@ Check-ins run only for entitled `free` and `active` users, between 09:00 and 21:
 | `checkins` | weekly state machine |
 | `user_events` | funnel, no CV text |
 | `feedback_forms` | periodic 1–5 rating |
+| `feedback_messages` | user notes from the feedback menu |
 | `fsm_state` | onboarding survives redeploy |
 | `worker_heartbeat` | last ok / error per job |
 | `ai_usage` | tokens and USD per stage per day |
+
+## Language
+
+New users get `lang=uk` regardless of Telegram `language_code`. `/start` still shows the language picker, Ukrainian first. If the picker is ignored, onboarding continues in Ukrainian. uk and en catalogs stay in sync; `tests/test_i18n.py` fails if a key exists in only one catalog.
 
 ## Cost controls
 

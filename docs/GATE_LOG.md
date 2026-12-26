@@ -190,6 +190,8 @@ Gate: `tests/test_i18n.py`.
 
 Plan: English onboarding emits zero Ukrainian UI; switch re-sends the keyboard.
 
+Later change: new users default to Ukrainian regardless of Telegram `language_code`. The picker still appears, Ukrainian first. Ignoring it continues in Ukrainian. After English is chosen, the English-only UI rule still holds.
+
 Gate: `tests/test_i18n_flow.py`.
 
 ## M6.3 — Localized opportunity content
