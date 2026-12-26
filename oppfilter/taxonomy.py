@@ -88,10 +88,14 @@ def validate_tags(raw: object) -> list[str]:
     return out
 
 
-def label(slug: str) -> str:
-    """Ukrainian display label for a slug."""
+def label(slug: str, lang: str = "uk") -> str:
+    """Display label for a slug. English uses a short gloss."""
     entry = TAGS.get(slug)
-    return entry[0] if entry else slug
+    if not entry:
+        return slug
+    if lang == "en":
+        return slug.replace("_", " ")
+    return entry[0]
 
 
 def prompt_block() -> str:

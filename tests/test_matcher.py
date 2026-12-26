@@ -48,6 +48,7 @@ async def _setup(
         subscription_status=ACTIVE,
         subscription_until=NOW + timedelta(days=30),
         trial_ends_at=NOW + timedelta(days=30),
+        onboarded_at=NOW,
     )
     session.add(user)
     await session.flush()

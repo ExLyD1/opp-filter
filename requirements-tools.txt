@@ -1,0 +1,3 @@
+# Optional tools for converting a Telegram Desktop tdata folder.
+# Not installed in production.
+opentele>=1.15

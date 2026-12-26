@@ -12,7 +12,7 @@ or a user with nothing new, costs exactly zero.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
@@ -20,6 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from oppfilter import matcher, notifier, ranker
+from oppfilter.clock import now
 from oppfilter.db import session_scope
 from oppfilter.models import User, UserProfile
 
@@ -28,9 +29,9 @@ log = logging.getLogger(__name__)
 
 def _local_now(user: User) -> datetime:
     try:
-        return datetime.now(ZoneInfo(user.tz))
+        return now().astimezone(ZoneInfo(user.tz))
     except (ZoneInfoNotFoundError, ValueError, TypeError):
-        return datetime.now(ZoneInfo("Europe/Kyiv"))
+        return now().astimezone(ZoneInfo("Europe/Kyiv"))
 
 
 async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int) -> bool:
@@ -43,17 +44,32 @@ async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int
     cards are already on Telegram, so the next run would resend them.
     """
     async with session_scope() as session:
-        rows = await matcher.shortlist(session, user, profile)
+        db_user = await session.get(User, user.id)
+        if db_user is None:
+            return False
+        rows = await matcher.shortlist(session, db_user, profile)
         if not rows:
             # Nothing to say. Staying silent is correct -- a daily "no
             # matches today" message trains people to mute the bot.
             return False
 
-        ranked = await ranker.rank(session, profile, rows)
+        ranked = await ranker.rank(session, profile, rows, lang=db_user.lang)
         if not ranked:
             return False
+        if db_user.lang == "en":
+            from oppfilter.translate import ensure_english
 
-        await notifier.send_digest(bot, session, user, ranked, hour)
+            await ensure_english(session, [row.analysis for row, _why in ranked])
+
+        sent = await notifier.send_digest(bot, session, db_user, ranked, hour)
+        if sent:
+            from oppfilter.analytics import track
+
+            first = db_user.last_digest_at is None
+            db_user.last_digest_at = now()
+            await track(session, db_user, "digest_sent", cards=sent)
+            if first:
+                await track(session, db_user, "first_digest_sent")
     return True
 
 
@@ -66,9 +82,6 @@ async def run_digests(bot: Bot) -> int:
     served = 0
     async with session_scope() as session:
         candidates = await matcher.entitled_users(session)
-    if not candidates:
-        return 0
-
     for user, profile in candidates:
         local = _local_now(user)
         if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
@@ -81,9 +94,53 @@ async def run_digests(bot: Bot) -> int:
         except Exception:
             log.exception("digest failed for user_id=%s", user.id)
 
+    await send_paywalls(bot)
     if served:
         log.info("run_digests: served %d user(s)", served)
     return served
+
+
+async def send_paywalls(bot: Bot) -> int:
+    """One paywall message per expiry event for onboarded, non-entitled users."""
+    from sqlalchemy import select
+
+    from oppfilter.models import FREE
+    from oppfilter.notifier import _send
+
+    sent = 0
+    current = now()
+    async with session_scope() as session:
+        users = list(
+            (
+                await session.execute(select(User).options(selectinload(User.profile)))
+            ).scalars()
+        )
+        for user in users:
+            if user.onboarded_at is None or user.paused:
+                continue
+            if user.subscription_status == FREE:
+                continue
+            if user.is_entitled(current):
+                continue
+            if user.paywall_sent_at is not None:
+                continue
+            from oppfilter.analytics import track
+            from oppfilter.bot.billing import billing_keyboard
+            from oppfilter.i18n import t
+
+            ok = await _send(
+                bot,
+                user.telegram_id,
+                t("PAYWALL", user.lang),
+                reply_markup=billing_keyboard(user.lang),
+            )
+            if ok:
+                await track(session, user, "paywall_shown")
+                await track(session, user, "trial_ended")
+            if ok:
+                user.paywall_sent_at = current
+                sent += 1
+    return sent
 
 
 async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
@@ -103,7 +160,7 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         )
         if user is None or user.profile is None:
             return 0
-        if not user.is_entitled(datetime.now(UTC)):
+        if not user.is_entitled(now()):
             return 0
 
         rows = await matcher.shortlist(
@@ -116,5 +173,5 @@ async def run_backfill(bot: Bot, user_id: int, days: int) -> int:
         if not ranked:
             return 0
 
-        user.last_backfill_at = datetime.now(UTC)
+        user.last_backfill_at = now()
         return await notifier.send_digest(bot, session, user, ranked)

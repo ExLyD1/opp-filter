@@ -8,6 +8,7 @@ hurt -- the bill and the monitoring account -- are auditable in one place.
 
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,10 +26,20 @@ class Settings(BaseSettings):
     tg_api_id: int
     tg_api_hash: str
     session_path: str = "/app/sessions/monitor"
+    tg_session_string: str = ""
+    tg_device_model: str = ""
+    tg_system_version: str = ""
+    tg_app_version: str = ""
+    tg_lang_code: str = ""
+    tg_system_lang_code: str = ""
+    personal_tg_ids: str = ""
 
     # Anthropic
     anthropic_api_key: str
     model: str = "claude-haiku-4-5"
+    extract_model: str = ""
+    rank_model: str = ""
+    profile_model: str = ""
 
     # Database
     database_url: str = (
@@ -43,53 +54,72 @@ class Settings(BaseSettings):
     # Cost controls
     # ------------------------------------------------------------------
 
-    # Posts per extraction call. Higher = the static system prompt is
-    # amortised over more posts, but a malformed response costs more. 25 is
-    # what the prototype ran happily on.
     extract_batch_size: int = 25
-
-    # Safety cap per channel per collection pass. Stops a newly added channel
-    # from dumping months of backlog into the extractor.
     max_messages_per_channel: int = 40
-
-    # Posts shortlisted per user before the ranker call. This is the single
-    # biggest driver of per-user cost: the ranker prompt grows linearly with
-    # it. 8 in, ~3-5 out after ranking.
     shortlist_size: int = 8
-
-    # Use the Message Batches API (50% cheaper, async, up to 24h turnaround).
-    # Correct for daily digests. Set false to debug synchronously.
     use_batch_api: bool = True
-
-    # Hard ceiling on daily extraction spend. The pipeline stops submitting
-    # new batches once crossed, so a runaway channel cannot empty the account.
     daily_usd_budget: float = 5.0
+    extract_sync_fresh_minutes: int = 0
 
     # ------------------------------------------------------------------
     # Telegram safety
     # ------------------------------------------------------------------
 
-    # Join rate is the strongest ban signal there is. User channel requests
-    # are queued and drained at this rate rather than joined on demand.
     max_channel_joins_per_day: int = 10
     seconds_between_joins: int = 300
-
-    # How often the collector sweeps monitored channels for new posts.
-    collect_interval_minutes: int = 30
+    collect_interval_minutes: int = 60
+    seconds_between_channel_reads_min: float = 1.5
+    seconds_between_channel_reads_max: float = 4.0
+    soft_channel_alert_threshold: int = 400
 
     # ------------------------------------------------------------------
     # Product
     # ------------------------------------------------------------------
 
-    trial_days: int = 3
+    trial_days: int = 7
     price_stars_monthly: int = 199
+    # Kept so existing .env files still parse; the quarterly plan is gone from the UI.
     price_stars_quarterly: int = 499
-    # Digest slots are fixed in models.DIGEST_SLOTS (morning/midday/evening,
-    # local to the user's tz) and toggled per user in settings.
+    default_lang: str = "uk"
+    default_digest_hours: str = "8,20"
+    checkin_interval_days: int = 7
+    checkin_reminder_after_days: int = 3
+    checkin_grace_days: int = 3
+    checkin_paid_behavior: str = "keep_until_period_end"
+    feedback_form_interval_days: int = 14
+    log_level: str = "INFO"
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        if value.startswith("postgres://"):
+            return "postgresql+asyncpg://" + value[len("postgres://") :]
+        if value.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + value[len("postgresql://") :]
+        return value
 
     @property
     def admin_id_list(self) -> list[int]:
         return [int(x) for x in self.admin_ids.split(",") if x.strip()]
+
+    @property
+    def personal_tg_id_list(self) -> list[int]:
+        return [int(x) for x in self.personal_tg_ids.split(",") if x.strip()]
+
+    @property
+    def default_digest_hour_list(self) -> list[int]:
+        return [int(x) for x in self.default_digest_hours.split(",") if x.strip()]
+
+    def stage_model(self, stage: str) -> str:
+        mapping = {
+            "extract": self.extract_model,
+            "rank": self.rank_model,
+            "profile": self.profile_model,
+            "translate": self.extract_model,
+        }
+        return mapping.get(stage) or self.model
 
 
 @lru_cache

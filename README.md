@@ -69,6 +69,17 @@ history — it is a migration, not a config tweak.
 
 ---
 
+## Access, language, and admin
+
+- Trial is 7 days and starts when onboarding completes, not at `/start`. A user is entitled only after onboarding, with a profile that has interest tags, and only while not paused.
+- Free access is granted only by the admin (`/admin` → Grant free, or `/grant @name`). Free users never see a paywall.
+- After the trial, a monthly Telegram Stars subscription is required. Profile and channels stay if it lapses. The paywall is sent once per expiry.
+- Users choose Ukrainian or English on first `/start` and can switch in Settings. Switching re-sends the keyboard in the new language.
+- Weekly check-ins pause idle free users. Paid users keep the period they already paid for (`CHECKIN_PAID_BEHAVIOR=keep_until_period_end`).
+- Cost controls: extraction is once per post; ranking runs only for entitled users with a shortlist; `DAILY_USD_BUDGET` caps extract, rank, profile, and translate together; `make spend` prints cost per entitled user for 7 and 30 days.
+- Useful commands: `make test`, `make lint`, `make spend`, `python -m scripts.check_env --example .env.example`, `python -m scripts.simulate`.
+- See [docs/ADMIN_GUIDE.md](docs/ADMIN_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## Setup
 
 Requires Docker. Everything runs in containers, including Postgres, so the host

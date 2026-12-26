@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-
 from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from oppfilter import texts
+from oppfilter.clock import now
+from oppfilter.i18n import t
 from oppfilter.models import User
 
 TELEGRAM_MESSAGE_LIMIT = 4096
@@ -24,49 +23,41 @@ async def get_user(session: AsyncSession, telegram_id: int) -> User | None:
     )
 
 
-def main_kb() -> ReplyKeyboardMarkup:
-    """
-    The persistent menu that sits above the input box.
-
-    A reply keyboard rather than inline buttons: it stays put across the whole
-    conversation, so the menu is always one tap away instead of being buried
-    in a message the user has to scroll back to. Inline keyboards are still
-    the right tool for choices attached to one specific message -- picking a
-    plan, a digest hour, or reacting to a card.
-    """
+def main_kb(lang: str = "uk") -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [
-                KeyboardButton(text=texts.BTN_PROFILE),
-                KeyboardButton(text=texts.BTN_CHANNELS),
+                KeyboardButton(text=t("BTN_PROFILE", lang)),
+                KeyboardButton(text=t("BTN_CHANNELS", lang)),
             ],
             [
-                KeyboardButton(text=texts.BTN_BACKFILL),
-                KeyboardButton(text=texts.BTN_SETTINGS),
+                KeyboardButton(text=t("BTN_BACKFILL", lang)),
+                KeyboardButton(text=t("BTN_SETTINGS", lang)),
             ],
             [
-                KeyboardButton(text=texts.BTN_BILLING),
-                KeyboardButton(text=texts.BTN_HELP),
+                KeyboardButton(text=t("BTN_BILLING", lang)),
+                KeyboardButton(text=t("BTN_HELP", lang)),
             ],
         ],
         resize_keyboard=True,
         is_persistent=True,
-        input_field_placeholder="Обери в меню або напиши повідомлення",
+        input_field_placeholder=t("PLACEHOLDER", lang),
     )
 
 
 def is_entitled(user: User) -> bool:
-    return user.is_entitled(datetime.now(UTC))
+    return user.is_entitled(now())
+
+
+async def user_lang(telegram_id: int) -> str:
+    from oppfilter.db import session_scope
+
+    async with session_scope() as session:
+        user = await get_user(session, telegram_id)
+        return user.lang if user is not None else "uk"
 
 
 async def send_long(message: Message, text: str) -> None:
-    """
-    Send text that may exceed Telegram's 4096-character cap.
-
-    Splits on the nearest paragraph boundary before the cap rather than
-    mid-word, so a rich profile or description reads as two messages instead
-    of failing outright.
-    """
     if len(text) <= TELEGRAM_MESSAGE_LIMIT - 96:
         await message.answer(text)
         return

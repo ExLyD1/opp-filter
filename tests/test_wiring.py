@@ -15,9 +15,21 @@ from aiogram import Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from oppfilter import digest
+from oppfilter.clock import now as clock_now
 from oppfilter.models import ACTIVE, User, UserProfile
+from tests.factories import make_user
+from tests.fakes.telegram import FakeBot
 
 NOW = datetime.now(UTC)
+
+
+def test_clock_and_factories_are_wired():
+    """Phase 0 scaffolding is imported by the existing suite, not only by fake tests."""
+    user = make_user(telegram_id=4242)
+    bot = FakeBot()
+    assert user.telegram_id == 4242
+    assert clock_now().tzinfo is not None
+    assert bot.texts == []
 
 
 def test_every_module_imports():
@@ -42,13 +54,15 @@ def test_bot_routers_assemble():
     aiogram raises if the same router is included twice or a handler filter is
     malformed.
     """
-    from oppfilter.bot import billing, menu, onboarding
+    from oppfilter.bot import admin, billing, channels, menu, onboarding
 
     dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(admin.router)
     dp.include_router(onboarding.router)
+    dp.include_router(channels.router)
     dp.include_router(billing.router)
     dp.include_router(menu.router)
-    assert len(dp.sub_routers) == 3
+    assert len(dp.sub_routers) == 5
 
 
 def test_main_keyboard_is_persistent_and_complete():
@@ -58,18 +72,18 @@ def test_main_keyboard_is_persistent_and_complete():
     Without is_persistent/resize the keyboard collapses behind the paperclip
     icon, which is exactly the "where are the buttons" problem.
     """
-    from oppfilter import texts
     from oppfilter.bot.common import main_kb
+    from oppfilter.i18n import t
 
     kb = main_kb()
     labels = {b.text for row in kb.keyboard for b in row}
     assert labels == {
-        texts.BTN_PROFILE,
-        texts.BTN_CHANNELS,
-        texts.BTN_BACKFILL,
-        texts.BTN_SETTINGS,
-        texts.BTN_BILLING,
-        texts.BTN_HELP,
+        t("BTN_PROFILE", "uk"),
+        t("BTN_CHANNELS", "uk"),
+        t("BTN_BACKFILL", "uk"),
+        t("BTN_SETTINGS", "uk"),
+        t("BTN_BILLING", "uk"),
+        t("BTN_HELP", "uk"),
     }
     assert kb.is_persistent is True
     assert kb.resize_keyboard is True
@@ -106,6 +120,7 @@ async def test_backfill_loads_profile_eagerly(session):
         subscription_status=ACTIVE,
         subscription_until=NOW + timedelta(days=30),
         trial_ends_at=NOW + timedelta(days=30),
+        onboarded_at=NOW,
     )
     session.add(user)
     await session.flush()
@@ -123,6 +138,7 @@ async def test_backfill_skips_lapsed_user(session):
         telegram_id=2003,
         subscription_status="expired",
         trial_ends_at=NOW - timedelta(days=5),
+        onboarded_at=NOW,
     )
     session.add(user)
     await session.flush()
@@ -200,13 +216,37 @@ def test_scheduler_jobs_are_coroutine_functions():
 
     original = worker.AsyncIOScheduler
     worker.AsyncIOScheduler = _Spy
+
+    class _FakeMonitor:
+        def is_connected(self):
+            return True
+
+        async def connect(self):
+            return None
+
+        async def disconnect(self):
+            return None
+
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            class _Me:
+                id = 1
+
+            return _Me()
+
+    original_make = worker.collector.make_client
+    worker.collector.make_client = lambda: _FakeMonitor()
     try:
         asyncio.run(worker.main())
     except SystemExit:
         pass
     finally:
         worker.AsyncIOScheduler = original
+        worker.collector.make_client = original_make
 
-    assert len(captured) == 3
+    assert len(captured) >= 3
+    # collect / extract / digest remain the core jobs; later phases may add more.
     for func in captured:
         assert inspect.iscoroutinefunction(func), f"{func!r} is not awaitable"

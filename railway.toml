@@ -1,0 +1,11 @@
+# Railway reads this as a hint. Create TWO services from the same repo:
+#   bot    start: python -m oppfilter.bot     replicas: 1
+#   worker start: python -m oppfilter.worker  replicas: 1
+# Pre-deploy: python -m scripts.check_env && alembic upgrade head
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+restartPolicyType = "ON_FAILURE"

@@ -12,21 +12,65 @@ from __future__ import annotations
 import json
 import logging
 import re
-from datetime import UTC, date, datetime
+from datetime import date
 
 from anthropic import AsyncAnthropic
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.clock import now
 from oppfilter.config import get_settings
 from oppfilter.models import AiUsage
 from oppfilter.pricing import estimate_usd
 
 log = logging.getLogger(__name__)
 _settings = get_settings()
+_client: AsyncAnthropic | None = None
+_budget_bot = None
 
-client = AsyncAnthropic(api_key=_settings.anthropic_api_key)
+
+def set_budget_bot(bot) -> None:
+    global _budget_bot
+    _budget_bot = bot
+
+
+async def _notify_budget_once() -> None:
+    if _budget_bot is None:
+        return
+    from datetime import timedelta
+
+    from oppfilter.notify_admin import notify_admins
+
+    spent = 0.0
+    try:
+        from oppfilter.db import session_scope
+
+        async with session_scope() as session:
+            spent = await spent_today(session)
+    except Exception:
+        log.exception("budget notify spend lookup failed")
+    await notify_admins(
+        _budget_bot,
+        f"Daily AI budget reached (${spent:.2f} / ${get_settings().daily_usd_budget:.2f}). Pipeline paused.",
+        dedup_key=f"budget:{now().date().isoformat()}",
+        min_interval=timedelta(days=1),
+    )
+
+
+def get_client() -> AsyncAnthropic:
+    global _client
+    if _client is None:
+        _client = AsyncAnthropic(api_key=_settings.anthropic_api_key)
+    return _client
+
+
+class _ClientProxy:
+    def __getattr__(self, name: str):
+        return getattr(get_client(), name)
+
+
+client = _ClientProxy()
 
 _ARRAY_RE = re.compile(r"\[.*\]", re.DOTALL)
 _OBJECT_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -224,7 +268,7 @@ async def record_usage(
     )
 
     stmt = pg_insert(AiUsage).values(
-        day=datetime.now(UTC).date(),
+        day=now().date(),
         stage=stage,
         model=model,
         calls=calls,
@@ -260,7 +304,7 @@ async def record_usage(
 async def spent_today(session: AsyncSession) -> float:
     """Total USD recorded across all stages today."""
     total = await session.scalar(
-        select(func.sum(AiUsage.usd)).where(AiUsage.day == datetime.now(UTC).date())
+        select(func.sum(AiUsage.usd)).where(AiUsage.day == now().date())
     )
     return float(total or 0)
 
@@ -273,11 +317,12 @@ async def budget_available(session: AsyncSession) -> bool:
     capped amount, not an empty account.
     """
     spent = await spent_today(session)
-    if spent >= _settings.daily_usd_budget:
+    budget = get_settings().daily_usd_budget
+    if spent >= budget:
         log.warning(
             "daily AI budget reached: $%.4f >= $%.2f -- pausing new work",
             spent,
-            _settings.daily_usd_budget,
+            budget,
         )
         return False
     return True
@@ -301,10 +346,11 @@ async def complete(
     API failure; callers keep their own fallback (skip, keep-all, empty dict).
     """
     if not await budget_available(session):
+        await _notify_budget_once()
         return None
     try:
-        response = await client.messages.create(
-            model=_settings.model,
+        response = await get_client().messages.create(
+            model=_settings.stage_model(stage),
             max_tokens=max_tokens,
             system=[
                 {

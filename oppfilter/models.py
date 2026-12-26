@@ -47,16 +47,17 @@ class Base(DeclarativeBase):
 TRIAL = "trial"
 ACTIVE = "active"
 EXPIRED = "expired"
+FREE = "free"
 
 # The digest slots a user can toggle: local hour -> (emoji, Ukrainian label).
 # A fixed set rather than a free hour picker -- three labelled choices fit on
 # screen and need no explaining, where twelve numbered buttons do.
 DIGEST_SLOTS: dict[int, tuple[str, str]] = {
-    9: ("🌅", "Ранок"),
+    8: ("🌅", "Ранок"),
     14: ("☀️", "День"),
     20: ("🌙", "Вечір"),
 }
-DEFAULT_DIGEST_HOURS = tuple(DIGEST_SLOTS)
+DEFAULT_DIGEST_HOURS = (8, 20)
 
 
 class User(Base):
@@ -64,14 +65,22 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    username: Mapped[str | None] = mapped_column(String(64), index=True)
+    display_name: Mapped[str | None] = mapped_column(String(128))
     lang: Mapped[str] = mapped_column(String(8), default="uk")
     tz: Mapped[str] = mapped_column(String(64), default="Europe/Kyiv")
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trial_ends_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     subscription_status: Mapped[str] = mapped_column(String(16), default=TRIAL)
+    pause_reason: Mapped[str | None] = mapped_column(String(16))
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    renewal_canceled: Mapped[bool] = mapped_column(Boolean, default=False)
+    paywall_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Paid through. Denormalised from the latest payment so entitlement is a
     # column comparison rather than a per-user query -- entitled_users() runs
@@ -97,9 +106,22 @@ class User(Base):
     )
 
     def is_entitled(self, now: datetime) -> bool:
-        """Whether this user should cost us any AI money right now."""
+        """Whether this user should cost us any AI money right now.
+
+        Spec 6.1: onboarded, profile with interest tags, not paused, then
+        free > active > trial. Callers must load `profile` first; an unloaded
+        relationship fails closed rather than issuing a lazy query.
+        """
+        if self.onboarded_at is None:
+            return False
         if self.paused:
             return False
+        profile = self.__dict__.get("profile")
+        tags = getattr(profile, "interest_tags", None) if profile is not None else None
+        if not tags:
+            return False
+        if self.subscription_status == FREE:
+            return True
         if self.subscription_status == ACTIVE:
             return self.subscription_until is not None and self.subscription_until > now
         if self.subscription_status == TRIAL:
@@ -322,6 +344,7 @@ class PostAnalysis(Base):
 
     topic_tags: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     description_uk: Mapped[str | None] = mapped_column(Text)
+    description_en: Mapped[str | None] = mapped_column(Text)
     apply_url: Mapped[str | None] = mapped_column(Text)
 
     taxonomy_version: Mapped[int] = mapped_column(Integer, default=1)
@@ -388,6 +411,7 @@ class Match(Base):
 
     # 1 = thumbs up, -1 = thumbs down. Collected from MVP, used from V2.
     feedback: Mapped[int | None] = mapped_column(Integer)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         # No user is ever notified twice about the same post -- including
@@ -400,10 +424,13 @@ class Payment(Base):
     __tablename__ = "payments"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, index=True)
     plan: Mapped[str] = mapped_column(String(32))
+    is_recurring: Mapped[bool] = mapped_column(Boolean, default=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     stars: Mapped[int] = mapped_column(Integer)
     period_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -462,3 +489,119 @@ class ChannelJoinLog(Base):
     )
     ok: Mapped[bool] = mapped_column(Boolean, default=True)
     error: Mapped[str | None] = mapped_column(Text)
+
+
+class AccessGrant(Base):
+    __tablename__ = "access_grants"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str | None] = mapped_column(String(64))
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claimed_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "uq_access_grants_username_active",
+            "username",
+            unique=True,
+            postgresql_where="revoked_at IS NULL AND username IS NOT NULL",
+        ),
+        Index(
+            "uq_access_grants_telegram_id_active",
+            "telegram_id",
+            unique=True,
+            postgresql_where="revoked_at IS NULL AND telegram_id IS NOT NULL",
+        ),
+    )
+
+
+class Checkin(Base):
+    __tablename__ = "checkins"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    round: Mapped[int] = mapped_column(Integer)
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    answer: Mapped[str | None] = mapped_column(String(8))
+    outcome: Mapped[str | None] = mapped_column(String(32))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    __table_args__ = (
+        Index(
+            "uq_checkins_one_open",
+            "user_id",
+            unique=True,
+            postgresql_where="resolved_at IS NULL",
+        ),
+    )
+
+
+class UserEvent(Base):
+    __tablename__ = "user_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    telegram_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    event: Mapped[str] = mapped_column(String(48))
+    props: Mapped[dict] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    __table_args__ = (Index("ix_user_events_event_created", "event", "created_at"),)
+
+
+class FeedbackForm(Base):
+    __tablename__ = "feedback_forms"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    rating: Mapped[int | None] = mapped_column(Integer)
+    comment: Mapped[str | None] = mapped_column(Text)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class FsmState(Base):
+    __tablename__ = "fsm_state"
+
+    key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    state: Mapped[str | None] = mapped_column(String(128))
+    data: Mapped[dict] = mapped_column(JSONB, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeat"
+
+    job: Mapped[str] = mapped_column(String(32), primary_key=True)
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+
+
+class WorkerState(Base):
+    """Tiny key/value store for collector cool-downs and health flags."""
+
+    __tablename__ = "worker_state"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
