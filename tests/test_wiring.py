@@ -81,9 +81,10 @@ def test_main_keyboard_is_persistent_and_complete():
         t("BTN_PROFILE", "uk"),
         t("BTN_CHANNELS", "uk"),
         t("BTN_BACKFILL", "uk"),
-        t("BTN_SETTINGS", "uk"),
+        t("BTN_NOTIFICATIONS", "uk"),
         t("BTN_BILLING", "uk"),
-        t("BTN_HELP", "uk"),
+        t("BTN_SETTINGS", "uk"),
+        t("BTN_FEEDBACK", "uk"),
     }
     assert kb.is_persistent is True
     assert kb.resize_keyboard is True

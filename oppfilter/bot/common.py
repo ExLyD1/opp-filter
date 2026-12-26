@@ -32,11 +32,14 @@ def main_kb(lang: str = "uk") -> ReplyKeyboardMarkup:
             ],
             [
                 KeyboardButton(text=t("BTN_BACKFILL", lang)),
-                KeyboardButton(text=t("BTN_SETTINGS", lang)),
+                KeyboardButton(text=t("BTN_NOTIFICATIONS", lang)),
             ],
             [
                 KeyboardButton(text=t("BTN_BILLING", lang)),
-                KeyboardButton(text=t("BTN_HELP", lang)),
+                KeyboardButton(text=t("BTN_SETTINGS", lang)),
+            ],
+            [
+                KeyboardButton(text=t("BTN_FEEDBACK", lang)),
             ],
         ],
         resize_keyboard=True,
