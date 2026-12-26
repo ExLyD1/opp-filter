@@ -56,12 +56,12 @@ def resume_keyboard(user: User) -> InlineKeyboardMarkup:
 
 
 def admin_pause_keyboard(user: User, *, silent: bool) -> InlineKeyboardMarkup:
-    resume = "Resume" if silent else "Keep paused"
+    resume = "Увімкнути" if silent else "Залишити на паузі"
     resume_cb = f"adm:resume:{user.id}" if silent else f"adm:keep:{user.id}"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Delete", callback_data=f"adm:d:{user.id}"),
+                InlineKeyboardButton(text="Видалити", callback_data=f"adm:d:{user.id}"),
                 InlineKeyboardButton(text=resume, callback_data=resume_cb),
             ]
         ]

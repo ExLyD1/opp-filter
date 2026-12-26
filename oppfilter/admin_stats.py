@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from oppfilter.clock import now
+from oppfilter.escaping import escape_html
 from oppfilter.models import (
     ACTIVE,
     EXPIRED,
@@ -36,11 +38,95 @@ WINDOWS = {
     "7d": timedelta(days=7),
     "30d": timedelta(days=30),
     "all": None,
+    "day": timedelta(days=1),
+    "week": timedelta(days=7),
+    "month": timedelta(days=30),
+}
+
+PERIOD_ALIASES = {
+    "day": "today",
+    "week": "7d",
+    "month": "30d",
+    "all": "all",
+    "today": "today",
+    "7d": "7d",
+    "30d": "30d",
+}
+
+PERIOD_LABELS = {
+    "today": "день",
+    "day": "день",
+    "7d": "тиждень",
+    "week": "тиждень",
+    "30d": "місяць",
+    "month": "місяць",
+    "all": "увесь час",
+}
+
+KYIV = ZoneInfo("Europe/Kyiv")
+MONTHS_UK = (
+    "січ",
+    "лют",
+    "бер",
+    "квіт",
+    "трав",
+    "черв",
+    "лип",
+    "серп",
+    "вер",
+    "жовт",
+    "лист",
+    "груд",
+)
+STAGE_LABELS = {"extract": "extract", "rank": "rank", "profile": "profile"}
+FUNNEL_LABELS = {
+    "start": "старт",
+    "profile_submitted": "профіль надіслано",
+    "onboarding_completed": "онбординг завершено",
+    "first_digest_sent": "перший дайджест",
+    "trial_ended": "кінець пробного періоду",
+    "payment_succeeded": "оплата",
 }
 
 
+def normalize_window(window: str) -> str:
+    return PERIOD_ALIASES.get(window, "all")
+
+
+def format_kyiv(dt: datetime | None) -> str:
+    if dt is None:
+        return "немає даних"
+    local = dt.astimezone(KYIV)
+    month = MONTHS_UK[local.month - 1]
+    return f"{local.day} {month} {local.year}, {local:%H:%M}"
+
+
+def format_relative(dt: datetime | None, *, current: datetime | None = None) -> str:
+    if dt is None:
+        return "немає даних"
+    current = current or now()
+    delta = current - dt
+    seconds = int(delta.total_seconds())
+    if seconds < 60:
+        return "щойно"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes} хв тому"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours} год тому"
+    days = hours // 24
+    if days < 30:
+        return f"{days} дн тому"
+    months = days // 30
+    if months < 12:
+        return f"{months} міс тому"
+    years = months // 12
+    return f"{years} р тому"
+
+
 def _since(window: str):
-    delta = WINDOWS.get(window)
+    delta = WINDOWS.get(window, WINDOWS.get(normalize_window(window)))
     return None if delta is None else now() - delta
 
 
@@ -189,30 +275,61 @@ async def collect_stats(session: AsyncSession, window: str = "all") -> dict:
 
 
 def render_stats(data: dict) -> str:
-    rating = f"{data['avg_rating']:.2f}" if data.get("avg_rating") is not None else "n/a"
-    comments = "\n".join(f"  - {c}" for c in data.get("comments") or []) or "  (none)"
+    rating = (
+        f"{data['avg_rating']:.2f}" if data.get("avg_rating") is not None else "немає даних"
+    )
+    comments = (
+        "\n".join(f"• {escape_html(c)}" for c in data.get("comments") or [])
+        or "немає даних"
+    )
     stages = (
         "\n".join(
-            f"  {row['stage']}/{row['model']}: ${row['usd']:.4f}"
+            f"• {STAGE_LABELS.get(row['stage'], row['stage'])} / "
+            f"{escape_html(str(row['model']))}: ${row['usd']:.4f}"
             for row in data.get("spend_by_stage") or []
         )
-        or "  (none)"
+        or "немає даних"
     )
     last_collect = data.get("last_collect")
+    collect_line = (
+        f"{format_kyiv(last_collect)} ({format_relative(last_collect)})"
+        if last_collect
+        else "немає даних"
+    )
+    stale = ""
+    if last_collect is not None and now() - last_collect > timedelta(hours=24):
+        collect_line = f"⚠️ {collect_line}"
+        stale = "\nЗбір давно не запускався"
+    period = PERIOD_LABELS.get(data.get("window"), data.get("window"))
     return (
-        f"<pre>window={data['window']}\n"
-        f"new={data['new_users']} onboarded={data['onboarded']}\n"
-        f"trials={data['trials']} free={data['free']} paid={data['paid']}\n"
-        f"expired={data['expired']} paused={data['paused']}\n"
-        f"digests={data['digests']} cards={data['cards']}\n"
-        f"fb up/down/applied={data['feedback_up']}/{data['feedback_down']}/{data['feedback_applied']}\n"
-        f"spend=${data['spend']:.4f} per_entitled=${data['spend_per_entitled']:.4f}\n"
-        f"channels={data['channels_total']} mon={data['channels_monitored']} "
-        f"pend={data['channels_pending']} fail={data['channels_failed']}\n"
-        f"last_collect={last_collect} backlog={data['pending_extract']}\n"
-        f"avg_rating={rating} mrr={data['mrr_stars']} stars (~${data['mrr_usd']})\n"
-        f"spend by stage:\n{stages}\n"
-        f"recent comments:\n{comments}</pre>"
+        f"📊 <b>Статистика</b> · {period}\n\n"
+        f"👥 <b>Користувачі</b>\n"
+        f"нові: {data['new_users']}\n"
+        f"пройшли онбординг: {data['onboarded']}\n"
+        f"у пробному періоді: {data['trials']}\n"
+        f"безкоштовні: {data['free']}\n"
+        f"платні: {data['paid']}\n"
+        f"термін закінчився: {data['expired']}\n"
+        f"на паузі: {data['paused']}\n\n"
+        f"📬 <b>Дайджести</b>\n"
+        f"дайджести: {data['digests']}\n"
+        f"картки: {data['cards']}\n"
+        f"👍 {data['feedback_up']} / 👎 {data['feedback_down']} / "
+        f"подали заявку: {data['feedback_applied']}\n"
+        f"середня оцінка: {rating}\n\n"
+        f"📡 <b>Канали</b>\n"
+        f"всього: {data['channels_total']}\n"
+        f"під моніторингом: {data['channels_monitored']}\n"
+        f"очікують: {data['channels_pending']}\n"
+        f"збої: {data['channels_failed']}\n"
+        f"останній збір: {collect_line}{stale}\n\n"
+        f"💰 <b>Витрати</b>\n"
+        f"усього: ${data['spend']:.4f}\n"
+        f"на одного користувача з доступом: ${data['spend_per_entitled']:.4f}\n"
+        f"{stages}\n\n"
+        f"⭐ <b>Дохід</b>\n"
+        f"{data['mrr_stars']} Stars ≈ ${data['mrr_usd']}\n\n"
+        f"💬 <b>Останні коментарі</b>\n{comments}"
     )
 
 
@@ -250,12 +367,12 @@ async def funnel_counts(session: AsyncSession) -> dict:
 
 
 def render_funnel(data: dict) -> str:
-    lines = ["<pre>funnel"]
+    lines = ["🔽 <b>Воронка</b>"]
     for step in data["steps"]:
-        lines.append(f"{step}: {data['counts'][step]} ({data['conversions'][step]}%)")
+        label = FUNNEL_LABELS.get(step, step)
+        lines.append(f"{label}: {data['counts'][step]} ({data['conversions'][step]}%)")
     lines.append(
-        "completed trial = trial_ended while onboarded; "
-        "converted = first payment within 7d after trial_ended or during trial"
+        "Кінець пробного періоду рахується як trial_ended після онбордингу. "
+        "Оплата — перший платіж під час пробного періоду або протягом 7 днів після нього."
     )
-    lines.append("</pre>")
     return "\n".join(lines)

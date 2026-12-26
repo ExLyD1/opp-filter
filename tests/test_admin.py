@@ -73,13 +73,13 @@ async def test_users_page_db_pagination(session, monkeypatch):
     recorder = Recorder()
     patch_replies(monkeypatch, recorder)
     await users_page(make_callback(1, "adm:users:0:all"))
-    assert any("Users (0)" in t for t in recorder.texts)
+    assert any("Користувачі" in t and "(0)" in t for t in recorder.texts)
 
     await _seed_users(session, 1)
     recorder.texts.clear()
     recorder.markups.clear()
     await users_page(make_callback(1, "adm:users:0:all"))
-    assert any("Users (1)" in t for t in recorder.texts)
+    assert any("Користувачі" in t and "(1)" in t for t in recorder.texts)
 
     # rebuild with 10, 11, 25
     from sqlalchemy import delete
@@ -91,25 +91,25 @@ async def test_users_page_db_pagination(session, monkeypatch):
     recorder.texts.clear()
     await users_page(make_callback(1, "adm:users:0:all"))
     labels = recorder.keyboard_labels()
-    assert "Next" not in labels
+    assert "Далі ▶️" not in labels
 
     await session.execute(delete(User))
     await session.commit()
     await _seed_users(session, 11)
     recorder.markups.clear()
     await users_page(make_callback(1, "adm:users:0:all"))
-    assert "Next" in recorder.keyboard_labels()
+    assert "Далі ▶️" in recorder.keyboard_labels()
     recorder.markups.clear()
     await users_page(make_callback(1, "adm:users:1:all"))
-    assert "Prev" in recorder.keyboard_labels()
+    assert "◀️ Назад" in recorder.keyboard_labels()
 
     await session.execute(delete(User))
     await session.commit()
     await _seed_users(session, 25)
     recorder.texts.clear()
     await users_page(make_callback(1, "adm:users:2:all"))
-    assert any("Users (25)" in t for t in recorder.texts)
+    assert any("Користувачі" in t and "(25)" in t for t in recorder.texts)
     recorder.markups.clear()
     recorder.texts.clear()
     await users_page(make_callback(1, "adm:users:0:free"))
-    assert any("Users (12)" in t for t in recorder.texts)
+    assert any("Користувачі" in t and "(12)" in t for t in recorder.texts)
