@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.filters import BaseFilter, Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -22,6 +22,8 @@ from oppfilter.clock import now
 from oppfilter.collector import monitor_connected
 from oppfilter.config import get_settings
 from oppfilter.db import session_scope
+from oppfilter.escaping import escape_html
+from oppfilter.i18n import t
 from oppfilter.llm import spent_today
 from oppfilter.models import (
     ACTIVE,
@@ -31,6 +33,7 @@ from oppfilter.models import (
     TRIAL,
     AccessGrant,
     Channel,
+    FeedbackMessage,
     Match,
     Payment,
     User,
@@ -59,6 +62,7 @@ class AdminFSM(StatesGroup):
     grant = State()
     revoke = State()
     delete = State()
+    feedback_reply = State()
 
 
 def admin_kb() -> InlineKeyboardMarkup:
@@ -75,6 +79,11 @@ def admin_kb() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="Delete user", callback_data="adm:delete"),
                 InlineKeyboardButton(text="System health", callback_data="adm:health"),
+            ],
+            [
+                InlineKeyboardButton(
+                    text="Зворотний зв'язок", callback_data="adm:feedback"
+                ),
             ],
             [
                 InlineKeyboardButton(text="Today", callback_data="adm:stats:today"),
@@ -467,6 +476,94 @@ async def delete_from_text(message: Message, state: FSMContext) -> None:
         if user:
             await hard_delete_user(session, user)
     await message.answer("Deleted")
+
+
+def _admin_cancel_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Скасувати", callback_data="adm:cancel")]
+        ]
+    )
+
+
+@router.callback_query(F.data == "adm:cancel")
+async def admin_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.message.answer("Скасовано.")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm:feedback")
+async def admin_feedback_list(callback: CallbackQuery) -> None:
+    async with session_scope() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(FeedbackMessage, User)
+                    .join(User, User.id == FeedbackMessage.user_id)
+                    .order_by(FeedbackMessage.created_at.desc())
+                    .limit(10)
+                )
+            ).all()
+        )
+    if not rows:
+        await callback.message.answer("Зворотний зв'язок: поки немає повідомлень.")
+        await callback.answer()
+        return
+    lines = ["💬 <b>Зворотний зв'язок</b>", ""]
+    for item, user in rows:
+        who = f"@{user.username}" if user.username else str(user.telegram_id)
+        when = item.created_at.strftime("%d.%m %H:%M") if item.created_at else "-"
+        snippet = escape_html((item.text or "")[:80])
+        lines.append(
+            f"• {escape_html(item.category)} · {escape_html(who)} · {when}\n{snippet}"
+        )
+    await callback.message.answer("\n".join(lines))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("uf:reply:"))
+async def ask_feedback_reply(callback: CallbackQuery, state: FSMContext) -> None:
+    feedback_id = int(callback.data.split(":")[2])
+    await state.set_state(AdminFSM.feedback_reply)
+    await state.update_data(feedback_id=feedback_id)
+    await callback.message.answer(
+        "Напиши відповідь користувачу.", reply_markup=_admin_cancel_kb()
+    )
+    await callback.answer()
+
+
+@router.message(AdminFSM.feedback_reply)
+async def send_feedback_reply(message: Message, state: FSMContext, bot: Bot) -> None:
+    data = await state.get_data()
+    await state.clear()
+    feedback_id = int(data.get("feedback_id") or 0)
+    reply = (message.text or "").strip()
+    if not reply:
+        await message.answer("Порожня відповідь. Спробуй ще раз з кнопки «Відповісти».")
+        return
+    async with session_scope() as session:
+        row = await session.get(FeedbackMessage, feedback_id)
+        if row is None:
+            await message.answer("Повідомлення не знайдено.")
+            return
+        user = await session.get(User, row.user_id)
+        if user is None:
+            await message.answer("Користувача не знайдено.")
+            return
+        telegram_id = user.telegram_id
+        lang = user.lang
+        row.reply_text = reply
+        row.replied_at = now()
+    try:
+        await bot.send_message(
+            telegram_id,
+            f"{t('FEEDBACK_REPLY_PREFIX', lang)}\n{escape_html(reply)}",
+        )
+    except Exception:
+        await message.answer("Не вдалося надіслати відповідь.")
+        return
+    await message.answer("Відповідь надіслано.")
 
 
 @router.callback_query(F.data == "adm:health")

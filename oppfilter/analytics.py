@@ -43,6 +43,7 @@ EVENTS = (
     "channel_added",
     "backfill_used",
     "language_changed",
+    "feedback_sent",
 )
 
 _SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")

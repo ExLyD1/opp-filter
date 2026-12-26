@@ -563,6 +563,22 @@ class UserEvent(Base):
     __table_args__ = (Index("ix_user_events_event_created", "event", "created_at"),)
 
 
+class FeedbackMessage(Base):
+    """A user note sent from the feedback menu to the admins."""
+
+    __tablename__ = "feedback_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    category: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reply_text: Mapped[str | None] = mapped_column(Text)
+
+
 class FeedbackForm(Base):
     __tablename__ = "feedback_forms"
 
