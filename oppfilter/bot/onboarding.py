@@ -64,12 +64,12 @@ class Onboarding(StatesGroup):
     birth_year = State()
 
 
-def language_keyboard(language_code: str | None) -> InlineKeyboardMarkup:
-    uk_first = normalize_lang(language_code) == "uk"
+def language_keyboard(language_code: str | None = None) -> InlineKeyboardMarkup:
+    """Ukrainian is always first and is the default if the picker is ignored."""
+    del language_code  # kept so existing callers can still pass Telegram's code
     uk_btn = InlineKeyboardButton(text=t("LANG_UK", "uk"), callback_data="lang:uk")
     en_btn = InlineKeyboardButton(text=t("LANG_EN", "en"), callback_data="lang:en")
-    row = [uk_btn, en_btn] if uk_first else [en_btn, uk_btn]
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    return InlineKeyboardMarkup(inline_keyboard=[[uk_btn, en_btn]])
 
 
 @router.message(CommandStart())
@@ -79,7 +79,7 @@ async def start(message: Message, state: FSMContext) -> None:
         if user is None:
             user = User(
                 telegram_id=message.from_user.id,
-                lang=normalize_lang(message.from_user.language_code),
+                lang="uk",
                 subscription_status=TRIAL,
                 trial_ends_at=None,
                 onboarded_at=None,
@@ -107,12 +107,32 @@ async def start(message: Message, state: FSMContext) -> None:
             )
             return
 
-    prompt_lang = normalize_lang(message.from_user.language_code)
     await message.answer(
-        t("LANG_PROMPT", prompt_lang),
-        reply_markup=language_keyboard(message.from_user.language_code),
+        t("LANG_PROMPT", "uk"),
+        reply_markup=language_keyboard(),
     )
     await state.set_state(Onboarding.language)
+
+
+@router.message(Onboarding.language, F.text)
+async def ignore_language_picker(message: Message, state: FSMContext) -> None:
+    """If the picker is ignored, continue in Ukrainian."""
+    if (message.text or "").startswith("/"):
+        return
+    async with session_scope() as session:
+        user = await get_user(session, message.from_user.id)
+        if user is None:
+            return
+        user.lang = "uk"
+        await track(session, user, "language_chosen")
+        lang = user.lang
+    await message.answer(t("WELCOME", lang))
+    text = (message.text or "").strip()
+    if len(text) >= MIN_BIO_CHARS:
+        await _build_profile(message, state, text=text, pdf_base64=None)
+        return
+    await message.answer(t("ASK_ABOUT", lang))
+    await state.set_state(Onboarding.profile)
 
 
 @router.callback_query(F.data.in_({"lang:uk", "lang:en"}))
@@ -383,7 +403,8 @@ async def activate_pack(callback: CallbackQuery) -> None:
         lang = user.lang
 
     await callback.message.edit_text(texts.pack_activated(count, lang))
-    await callback.answer("OK")
+    lang = await user_lang(callback.from_user.id)
+    await callback.answer(t("OK", lang))
 
 
 @router.message(Command("menu"))

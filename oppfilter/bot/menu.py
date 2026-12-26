@@ -32,9 +32,15 @@ from oppfilter.models import DIGEST_SLOTS, Match, User
 
 BTN_HELP = {uk.STRINGS["BTN_HELP"], en.STRINGS["BTN_HELP"]}
 BTN_PROFILE = {uk.STRINGS["BTN_PROFILE"], en.STRINGS["BTN_PROFILE"]}
+BTN_NOTIFICATIONS = {uk.STRINGS["BTN_NOTIFICATIONS"], en.STRINGS["BTN_NOTIFICATIONS"]}
 BTN_SETTINGS = {uk.STRINGS["BTN_SETTINGS"], en.STRINGS["BTN_SETTINGS"]}
 BTN_BILLING = {uk.STRINGS["BTN_BILLING"], en.STRINGS["BTN_BILLING"]}
 BTN_BACKFILL = {uk.STRINGS["BTN_BACKFILL"], en.STRINGS["BTN_BACKFILL"]}
+BTN_FEEDBACK = {uk.STRINGS["BTN_FEEDBACK"], en.STRINGS["BTN_FEEDBACK"]}
+# Previous reply-keyboard labels, accepted for one release so a stale
+# keyboard still works. The next interaction sends the current layout.
+OLD_BTN_NOTIFICATIONS = {"⚙️ Сповіщення", "⚙️ Alerts"}
+OLD_BTN_HELP = BTN_HELP
 
 SLOT_KEYS = {8: "SLOT_MORNING", 14: "SLOT_MIDDAY", 20: "SLOT_EVENING"}
 
@@ -44,7 +50,14 @@ router = Router()
 BACKFILL_COOLDOWN_HOURS = 24
 
 
-@router.message(F.text.in_(BTN_HELP))
+async def _refresh_keyboard_if_stale(message: Message, lang: str) -> None:
+    """Users with last release's keyboard get the current one on the next tap."""
+    text = message.text or ""
+    if text in OLD_BTN_NOTIFICATIONS or text in OLD_BTN_HELP:
+        await message.answer(t("MENU_TITLE", lang), reply_markup=main_kb(lang))
+
+
+@router.message(F.text.in_(BTN_HELP | OLD_BTN_HELP))
 @router.message(Command("help"))
 async def show_help(message: Message) -> None:
     lang = await user_lang(message.from_user.id)
@@ -64,7 +77,7 @@ async def show_profile(message: Message) -> None:
     await send_long(message, text)
 
 
-def settings_keyboard(user: User) -> InlineKeyboardMarkup:
+def notifications_keyboard(user: User) -> InlineKeyboardMarkup:
     """
     One button per row.
 
@@ -95,17 +108,15 @@ def settings_keyboard(user: User) -> InlineKeyboardMarkup:
             )
         ]
     )
-    rows.append(
-        [
-            InlineKeyboardButton(
-                text=t("SETTINGS_LANGUAGE", user.lang), callback_data="lang:menu"
-            )
-        ]
-    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _settings_text(user: User) -> str:
+# Kept so existing imports and tests that still say "settings" for the
+# digest-slot screen keep working during the rename.
+settings_keyboard = notifications_keyboard
+
+
+def _notifications_text(user: User) -> str:
     chosen = sorted(user.digest_hours or [])
     if not chosen:
         when = t("SETTINGS_NO_SLOT", user.lang)
@@ -116,7 +127,54 @@ def _settings_text(user: User) -> str:
     state = (
         t("SETTINGS_PAUSED", user.lang) if user.paused else t("SETTINGS_ACTIVE", user.lang)
     )
-    return f"{t('SETTINGS_TITLE', user.lang)}\n\n🕘 <b>{when}</b>\n{state}"
+    return f"{t('NOTIFICATIONS_TITLE', user.lang)}\n\n🕘 <b>{when}</b>\n{state}"
+
+
+_settings_text = _notifications_text
+
+
+def settings_menu_keyboard(user: User) -> InlineKeyboardMarkup:
+    lang = user.lang
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=t("SETTINGS_LANGUAGE", lang), callback_data="lang:menu"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=t("SETTINGS_TZ_BTN", lang), callback_data="tz:show"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text=t("SETTINGS_DELETE", lang), callback_data="del:ask"
+                )
+            ],
+        ]
+    )
+
+
+def _settings_menu_text(user: User) -> str:
+    return (
+        f"{t('SETTINGS_TITLE', user.lang)}\n\n"
+        f"{t('SETTINGS_TZ', user.lang, tz=user.tz)}\n"
+        f"{t('SETTINGS_TZ_READONLY', user.lang)}"
+    )
+
+
+@router.message(F.text.in_(BTN_NOTIFICATIONS | OLD_BTN_NOTIFICATIONS))
+async def show_notifications(message: Message) -> None:
+    async with session_scope() as session:
+        user = await get_user(session, message.from_user.id)
+        if user is None:
+            return
+        lang = user.lang
+        await message.answer(
+            _notifications_text(user), reply_markup=notifications_keyboard(user)
+        )
+    await _refresh_keyboard_if_stale(message, lang)
 
 
 @router.message(F.text.in_(BTN_SETTINGS))
@@ -125,7 +183,84 @@ async def show_settings(message: Message) -> None:
         user = await get_user(session, message.from_user.id)
         if user is None:
             return
-        await message.answer(_settings_text(user), reply_markup=settings_keyboard(user))
+        await message.answer(
+            _settings_menu_text(user), reply_markup=settings_menu_keyboard(user)
+        )
+
+
+@router.callback_query(F.data == "tz:show")
+async def show_timezone(callback: CallbackQuery) -> None:
+    lang = await user_lang(callback.from_user.id)
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        tz = user.tz if user is not None else "Europe/Kyiv"
+        if user is not None:
+            lang = user.lang
+    await callback.answer(t("SETTINGS_TZ_ALERT", lang, tz=tz), show_alert=True)
+
+
+@router.callback_query(F.data == "del:ask")
+async def ask_delete_me(callback: CallbackQuery) -> None:
+    lang = await user_lang(callback.from_user.id)
+    await callback.message.answer(
+        t("DELETE_CONFIRM", lang),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=t("DELETE_YES", lang), callback_data="del:yes"
+                    ),
+                    InlineKeyboardButton(text=t("DELETE_NO", lang), callback_data="del:no"),
+                ]
+            ]
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "del:no")
+async def cancel_delete_me(callback: CallbackQuery) -> None:
+    lang = await user_lang(callback.from_user.id)
+    try:
+        await callback.message.edit_text(t("CANCELLED", lang))
+    except Exception:
+        log.debug("could not edit delete confirmation")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "del:yes")
+async def confirm_delete_me(callback: CallbackQuery) -> None:
+    lang = await user_lang(callback.from_user.id)
+    async with session_scope() as session:
+        user = await get_user(session, callback.from_user.id)
+        if user is not None:
+            from oppfilter.analytics import delete_user_events
+            from oppfilter.bot.admin import hard_delete_user
+
+            telegram_id = user.telegram_id
+            lang = user.lang
+            await hard_delete_user(session, user)
+            await delete_user_events(session, telegram_id)
+    await callback.message.answer(t("DELETED", lang))
+    await callback.answer()
+
+
+def feedback_menu_keyboard(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=t("FEEDBACK_ASK", lang), callback_data="uf:ask")],
+            [InlineKeyboardButton(text=t("FEEDBACK_IDEA", lang), callback_data="uf:idea")],
+            [InlineKeyboardButton(text=t("FEEDBACK_BUG", lang), callback_data="uf:bug")],
+        ]
+    )
+
+
+@router.message(F.text.in_(BTN_FEEDBACK))
+async def show_feedback_menu(message: Message) -> None:
+    lang = await user_lang(message.from_user.id)
+    await message.answer(
+        t("FEEDBACK_MENU", lang), reply_markup=feedback_menu_keyboard(lang)
+    )
 
 
 @router.callback_query(F.data.startswith("slot:"))
@@ -144,9 +279,10 @@ async def toggle_slot(callback: CallbackQuery) -> None:
         user.digest_hours = sorted(chosen)
         await session.flush()
         await callback.message.edit_text(
-            _settings_text(user), reply_markup=settings_keyboard(user)
+            _notifications_text(user), reply_markup=notifications_keyboard(user)
         )
-    await callback.answer("OK")
+    lang = await user_lang(callback.from_user.id)
+    await callback.answer(t("OK", lang))
 
 
 @router.callback_query(F.data == "pause:toggle")
@@ -159,9 +295,10 @@ async def toggle_pause(callback: CallbackQuery) -> None:
         user.paused = not user.paused
         await session.flush()
         await callback.message.edit_text(
-            _settings_text(user), reply_markup=settings_keyboard(user)
+            _notifications_text(user), reply_markup=notifications_keyboard(user)
         )
-    await callback.answer("OK")
+        lang = user.lang
+    await callback.answer(t("OK", lang))
 
 
 @router.message(F.text.in_(BTN_BILLING))
@@ -304,7 +441,8 @@ async def feedback(callback: CallbackQuery) -> None:
             .values(**values)
         )
         if result.rowcount == 0:
-            await callback.answer("Not your card", show_alert=True)
+            lang = user.lang
+            await callback.answer(t("NOT_YOUR_CARD", lang), show_alert=True)
             return
         await track(session, user, "card_feedback", value=mapped)
         lang = user.lang
@@ -314,7 +452,7 @@ async def feedback(callback: CallbackQuery) -> None:
         )
     except Exception:
         log.debug("could not edit feedback markup")
-    await callback.answer("OK")
+    await callback.answer(t("OK", lang))
 
 
 @router.callback_query(F.data.in_({"ck:yes", "ck:no"}))
@@ -329,7 +467,8 @@ async def checkin_answer(callback: CallbackQuery, bot: Bot) -> None:
         await answer_checkin(
             session, user, "yes" if callback.data == "ck:yes" else "no", bot
         )
-    await callback.answer("OK")
+        lang = user.lang
+    await callback.answer(t("OK", lang))
 
 
 @router.callback_query(F.data == "lang:menu")
@@ -339,7 +478,7 @@ async def language_menu(callback: CallbackQuery) -> None:
     lang = await user_lang(callback.from_user.id)
     await callback.message.answer(
         t("LANG_PROMPT", lang),
-        reply_markup=language_keyboard(callback.from_user.language_code),
+        reply_markup=language_keyboard(),
     )
     await callback.answer()
 
@@ -356,7 +495,7 @@ async def resume_from_pause(callback: CallbackQuery) -> None:
         else:
             lang = "uk"
     await callback.message.answer(t("MENU_TITLE", lang), reply_markup=main_kb(lang))
-    await callback.answer("OK")
+    await callback.answer(t("OK", lang))
 
 
 @router.message(F.text)
@@ -385,16 +524,18 @@ async def maybe_form_comment(message: Message) -> None:
 
 @router.message(Command("delete_me"))
 async def delete_me(message: Message) -> None:
-    """Hard-delete everything about this user. Cascades handle the rest."""
+    """Ask for confirmation, then hard-delete. Cascades handle the rest."""
     lang = await user_lang(message.from_user.id)
-    async with session_scope() as session:
-        user = await get_user(session, message.from_user.id)
-        if user is not None:
-            from oppfilter.analytics import delete_user_events
-            from oppfilter.bot.admin import hard_delete_user
-
-            telegram_id = user.telegram_id
-            lang = user.lang
-            await hard_delete_user(session, user)
-            await delete_user_events(session, telegram_id)
-    await message.answer(t("DELETED", lang))
+    await message.answer(
+        t("DELETE_CONFIRM", lang),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text=t("DELETE_YES", lang), callback_data="del:yes"
+                    ),
+                    InlineKeyboardButton(text=t("DELETE_NO", lang), callback_data="del:no"),
+                ]
+            ]
+        ),
+    )

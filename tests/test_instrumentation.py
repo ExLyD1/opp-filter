@@ -68,7 +68,8 @@ async def test_start_and_language_each_write_one_event(session, monkeypatch):
     await choose_language(make_callback(uid, "lang:uk", language_code="en"), _state(uid))
     assert await _count(session, "start") == 1
     assert await _count(session, "language_chosen") == 2
-    assert await _count(session, "language_changed") == 1
+    # New users start in Ukrainian, so switching to English is already a change.
+    assert await _count(session, "language_changed") == 2
 
 
 async def test_profile_and_onboarding_events(session, monkeypatch):

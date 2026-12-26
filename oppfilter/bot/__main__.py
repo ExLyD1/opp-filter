@@ -8,7 +8,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 
-from oppfilter.bot import admin, billing, channels, menu, onboarding
+from oppfilter.bot import admin, billing, channels, menu, onboarding, user_feedback
 from oppfilter.config import get_settings
 from oppfilter.fsm_storage import PostgresStorage
 from oppfilter.logging_setup import setup_logging
@@ -35,6 +35,7 @@ async def main() -> None:
     dp.include_router(onboarding.router)
     dp.include_router(channels.router)
     dp.include_router(billing.router)
+    dp.include_router(user_feedback.router)
     dp.include_router(menu.router)
 
     @dp.update.outer_middleware()

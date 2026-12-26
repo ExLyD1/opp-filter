@@ -14,6 +14,10 @@ EN_COMMON = (" the ", " your ", "please", "subscription", "profile")
 
 
 def test_key_sets_identical():
+    missing_in_en = set(uk.STRINGS) - set(en.STRINGS)
+    missing_in_uk = set(en.STRINGS) - set(uk.STRINGS)
+    assert not missing_in_en, missing_in_en
+    assert not missing_in_uk, missing_in_uk
     assert set(uk.STRINGS) == set(en.STRINGS)
 
 

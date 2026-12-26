@@ -577,7 +577,9 @@ async def run(days: int = 21, *, tiny_budget: bool = False) -> dict:
         uk_ui = [
             value
             for key, value in uk.STRINGS.items()
-            if value and value != en.STRINGS.get(key) and key not in {"LANG_UK", "LANG_EN"}
+            if value
+            and value != en.STRINGS.get(key)
+            and key not in {"LANG_UK", "LANG_EN", "LANG_PROMPT"}
         ]
         for row in roster:
             if row["lang"] != "en" or row["kind"] == "abandon":

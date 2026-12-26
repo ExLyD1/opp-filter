@@ -7,15 +7,11 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from oppfilter.i18n import t
 from oppfilter.models import Payment, User
 from oppfilter.notify_admin import notify_admins
 
 log = logging.getLogger(__name__)
-
-CANCEL_HELP = (
-    "Auto-renew could not be cancelled automatically. "
-    "Open Telegram Settings → Stars → Subscriptions and cancel Oppfilter there."
-)
 
 
 async def latest_recurring_charge(session: AsyncSession, user: User) -> str | None:
@@ -41,7 +37,7 @@ async def cancel_renewal(session: AsyncSession, bot, user: User) -> bool:
             dedup_key=f"cancel_fail:{user.id}",
         )
         try:
-            await bot.send_message(user.telegram_id, CANCEL_HELP)
+            await bot.send_message(user.telegram_id, t("CANCEL_HELP", user.lang))
         except Exception:
             log.exception("could not send cancel instructions")
         return False
@@ -60,7 +56,7 @@ async def cancel_renewal(session: AsyncSession, bot, user: User) -> bool:
             dedup_key=f"cancel_fail:{user.id}",
         )
         try:
-            await bot.send_message(user.telegram_id, CANCEL_HELP)
+            await bot.send_message(user.telegram_id, t("CANCEL_HELP", user.lang))
         except Exception:
             log.exception("could not send cancel instructions")
         return False

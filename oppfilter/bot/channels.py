@@ -333,4 +333,4 @@ async def remove_channel(callback: CallbackQuery) -> None:
         name = (channel.title if channel else None) or t("CHANNEL_FALLBACK", lang)
 
     await callback.message.edit_text(texts.channel_removed(name, lang))
-    await callback.answer("OK")
+    await callback.answer(t("OK", lang))

@@ -55,7 +55,12 @@ async def test_english_onboarding_has_zero_ukrainian_ui(session, monkeypatch):
     uid = 6101
     state = _state(uid)
     await start(make_message(uid, "/start", language_code="en"), state)
+    picker = recorder.keyboard_labels()
+    assert picker[0] == "🇺🇦 Українська"
+    assert picker[1] == "🇬🇧 English"
     await choose_language(make_callback(uid, "lang:en", language_code="en"), state)
+    recorder.texts.clear()
+    recorder.markups.clear()
     await receive_bio(
         make_message(uid, "I am a student interested in startups and grants."),
         state,
@@ -85,3 +90,48 @@ async def test_language_switch_resends_keyboard(session, monkeypatch):
     recorder.markups.clear()
     await language_menu(make_callback(6102, "lang:menu"))
     assert recorder.texts
+    labels = recorder.keyboard_labels()
+    assert labels[0] == "🇺🇦 Українська"
+
+
+async def test_new_user_defaults_to_ukrainian_regardless_of_telegram_lang(
+    session, monkeypatch
+):
+    recorder = Recorder()
+    patch_replies(monkeypatch, recorder)
+    from sqlalchemy import select
+
+    from oppfilter.db import session_scope
+    from oppfilter.models import User
+
+    uid = 6103
+    await start(make_message(uid, "/start", language_code="en"), _state(uid))
+    async with session_scope() as s:
+        user = await s.scalar(select(User).where(User.telegram_id == uid))
+        assert user.lang == "uk"
+    assert any("за замовчуванням" in text for text in recorder.texts)
+    labels = recorder.keyboard_labels()
+    assert labels[:2] == ["🇺🇦 Українська", "🇬🇧 English"]
+
+
+async def test_ignored_language_picker_continues_in_ukrainian(session, monkeypatch):
+    recorder = Recorder()
+    patch_replies(monkeypatch, recorder)
+    from oppfilter.bot.onboarding import Onboarding, ignore_language_picker
+
+    uid = 6104
+    state = _state(uid)
+    await start(make_message(uid, "/start", language_code="en"), state)
+    recorder.texts.clear()
+    recorder.markups.clear()
+    await ignore_language_picker(make_message(uid, "привіт", language_code="en"), state)
+    assert await state.get_state() == Onboarding.profile.state
+    assert any("Привіт" in text or "Розкажи" in text for text in recorder.texts)
+    from sqlalchemy import select
+
+    from oppfilter.db import session_scope
+    from oppfilter.models import User
+
+    async with session_scope() as s:
+        user = await s.scalar(select(User).where(User.telegram_id == uid))
+        assert user.lang == "uk"
