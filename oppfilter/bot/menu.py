@@ -478,7 +478,7 @@ async def language_menu(callback: CallbackQuery) -> None:
     lang = await user_lang(callback.from_user.id)
     await callback.message.answer(
         t("LANG_PROMPT", lang),
-        reply_markup=language_keyboard(callback.from_user.language_code),
+        reply_markup=language_keyboard(),
     )
     await callback.answer()
 
