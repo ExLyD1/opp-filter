@@ -1,7 +1,9 @@
-# Railway reads this as a hint. Create TWO services from the same repo:
+# Railway reads this as a hint. Create TWO services from the same repo.
+# The image default CMD is the bot. Each service must set its start command:
 #   bot    start: python -m oppfilter.bot     replicas: 1
 #   worker start: python -m oppfilter.worker  replicas: 1
-# Pre-deploy: python -m scripts.check_env && alembic upgrade head
+# Pre-deploy bot:    python -m scripts.check_env && alembic upgrade head
+# Pre-deploy worker: python -m scripts.check_env --worker && alembic upgrade head
 
 [build]
 builder = "DOCKERFILE"

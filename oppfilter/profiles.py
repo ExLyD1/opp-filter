@@ -133,20 +133,40 @@ async def parse_profile(
         }
     )
 
-    response = await llm.complete(
-        session,
-        stage="profile",
-        system=SYSTEM_PROMPT,
-        content=content,
-        max_tokens=3000,
-    )
+    async def _call(max_tokens: int):
+        return await llm.complete(
+            session,
+            stage="profile",
+            system=SYSTEM_PROMPT,
+            content=content,
+            max_tokens=max_tokens,
+        )
+
+    response = await _call(3000)
     if response is None:
         return {}
 
-    data = llm.parse_json_object(llm.text_of(response))
-    if data is None:
-        log.warning("unparseable profile response: %r", llm.text_of(response)[:300])
-        return {}
+    raw = llm.text_of(response)
+    data = llm.parse_json_object(raw)
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason == "max_tokens" or data is None:
+        log.warning(
+            "profile response incomplete: stop_reason=%s length=%s; retrying",
+            stop_reason,
+            len(raw),
+        )
+        response = await _call(6000)
+        if response is None:
+            return {}
+        raw = llm.text_of(response)
+        data = llm.parse_json_object(raw)
+        if data is None:
+            log.warning(
+                "unparseable profile response after retry: stop_reason=%s length=%s",
+                getattr(response, "stop_reason", None),
+                len(raw),
+            )
+            return {}
     return data
 
 

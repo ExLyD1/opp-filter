@@ -12,10 +12,11 @@ COPY alembic.ini .
 COPY migrations/ ./migrations/
 COPY oppfilter/ ./oppfilter/
 COPY scripts/ ./scripts/
+COPY channels_pack.txt .
 
 RUN mkdir -p /app/sessions \
     && useradd --create-home --uid 10001 appuser \
     && chown -R appuser:appuser /app
 USER appuser
 
-CMD ["python", "-m", "oppfilter.worker"]
+CMD ["python", "-m", "oppfilter.bot"]

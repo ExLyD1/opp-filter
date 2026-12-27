@@ -1,11 +1,11 @@
 """
 Seed the shared "Можливості" pack and the active taxonomy.
 
-Carries over the prototype's channel list and, crucially, its state.json
-cursors -- so the first collection pass picks up where the daily script left
-off instead of re-reading (and re-paying to analyse) months of backlog.
+Channel handles come from `channels_pack.txt` at the repo root. Optional
+state.json cursors are carried over when that file is present, so a first
+collection pass can pick up where a previous run left off.
 
-Idempotent: safe to re-run after adding handles to prototype/channels.py.
+Idempotent: safe to re-run after adding handles to channels_pack.txt.
 
     docker compose run --rm worker python -m scripts.seed
 """
@@ -43,19 +43,8 @@ def load_handles_from_text(path: Path) -> list[str]:
     return handles
 
 
-def _prototype_channels() -> list[str]:
-    """Channel handles from prototype/channels.py, if it is still there."""
-    try:
-        from prototype.channels import CHANNELS
-
-        return list(CHANNELS)
-    except ImportError:
-        print("! prototype/channels.py not found -- seeding taxonomy only")
-        return []
-
-
-def _prototype_cursors() -> dict[str, int]:
-    """last-seen message ids from the prototype's state.json."""
+def _state_cursors() -> dict[str, int]:
+    """last-seen message ids from state.json, if that file is present."""
     path = ROOT / "state.json"
     if not path.exists():
         return {}
@@ -90,11 +79,13 @@ async def seed_taxonomy() -> None:
 
 async def seed_channels() -> None:
     pack_file = ROOT / "channels_pack.txt"
-    handles = (
-        load_handles_from_text(pack_file) if pack_file.exists() else _prototype_channels()
-    )
-    cursors = _prototype_cursors()
+    if not pack_file.exists():
+        print("! channels_pack.txt not found -- seeding taxonomy only")
+        return
+    handles = load_handles_from_text(pack_file)
+    cursors = _state_cursors()
     if not handles:
+        print("! channels_pack.txt has no handles -- seeding taxonomy only")
         return
 
     async with session_scope() as session:
@@ -108,10 +99,9 @@ async def seed_channels() -> None:
                     tg_handle=handle,
                     is_shared_pack=True,
                     monitoring_method=MTPROTO,
-                    # The monitoring account is assumed to be a member already
-                    # (the prototype was reading these). If it is not, set the
-                    # status to pending_join and let the rate-limited queue
-                    # handle it.
+                    # Public pack channels are read without joining. If a
+                    # handle later needs membership, the collector queues it
+                    # for the rate-limited join path.
                     status=MONITORED,
                     last_seen_message_id=cursors.get(handle, 0),
                 )
