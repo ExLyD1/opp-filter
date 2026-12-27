@@ -68,3 +68,10 @@ async def session():
     # up on teardown. Disposing it makes each test that calls session_scope()
     # open its own connections.
     await app_db.engine.dispose()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _dispose_app_engine():
+    """Drop pooled app connections so the next test gets a fresh event loop."""
+    yield
+    await app_db.engine.dispose()

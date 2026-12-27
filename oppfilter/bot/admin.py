@@ -738,9 +738,18 @@ async def health(callback: CallbackQuery) -> None:
         collect_line = f"⚠️ {collect_line}"
         stale = "\nЗбір давно не запускався"
     monitor = "підключений" if monitor_connected() else "не підключений"
+    from oppfilter.session_guard import collection_paused
+
+    paused, pause_reason = await collection_paused()
+    pause_line = ""
+    if paused:
+        pause_line = (
+            f"збір на паузі: так\nпричина: {escape_html(pause_reason or 'невідома')}\n"
+        )
     await callback.message.answer(
         "🩺 <b>Стан системи</b>\n\n"
         f"моніторинг: {monitor}\n"
+        f"{pause_line}"
         f"останній збір: {collect_line}{stale}\n"
         f"останнє витягування: {format_kyiv(getattr(extract, 'last_ok_at', None))}\n"
         f"останній дайджест: {format_kyiv(getattr(digest, 'last_ok_at', None))}\n"

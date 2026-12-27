@@ -57,12 +57,14 @@ class FakeTelethonClient:
         entities: dict[str, FakeEntity] | None = None,
         messages: dict[str, list[FakeMessage]] | None = None,
         errors: dict[str, Exception] | None = None,
+        connect_error: Exception | None = None,
     ) -> None:
         self.authorized = authorized
         self.me = me or FakeMe(id=999001)
         self.entities = entities or {}
         self.messages = messages or {}
         self.errors = errors or {}
+        self.connect_error = connect_error
         self.connected = False
         self.connect_count = 0
         self.disconnect_count = 0
@@ -75,8 +77,10 @@ class FakeTelethonClient:
 
     async def connect(self) -> None:
         self.connect_count += 1
-        self.connected = True
         self.calls.append(("connect", None))
+        if self.connect_error is not None:
+            raise self.connect_error
+        self.connected = True
 
     async def disconnect(self) -> None:
         self.disconnect_count += 1
