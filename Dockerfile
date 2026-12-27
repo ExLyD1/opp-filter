@@ -12,6 +12,7 @@ COPY alembic.ini .
 COPY migrations/ ./migrations/
 COPY oppfilter/ ./oppfilter/
 COPY scripts/ ./scripts/
+COPY analytics/ ./analytics/
 COPY channels_pack.txt .
 
 RUN mkdir -p /app/sessions \

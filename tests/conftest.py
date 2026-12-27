@@ -53,6 +53,7 @@ async def session():
     _guard()
     engine = create_async_engine(TEST_DB_URL)
     async with engine.begin() as conn:
+        await conn.exec_driver_sql("DROP SCHEMA IF EXISTS analytics CASCADE")
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
