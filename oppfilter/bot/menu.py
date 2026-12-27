@@ -23,7 +23,7 @@ from aiogram.types import (
 from sqlalchemy import update
 
 from oppfilter import digest, texts
-from oppfilter.analytics import track
+from oppfilter.analytics import track, track_error
 from oppfilter.bot.common import get_user, is_entitled, main_kb, send_long, user_lang
 from oppfilter.clock import now
 from oppfilter.db import session_scope
@@ -234,13 +234,10 @@ async def confirm_delete_me(callback: CallbackQuery) -> None:
     async with session_scope() as session:
         user = await get_user(session, callback.from_user.id)
         if user is not None:
-            from oppfilter.analytics import delete_user_events
             from oppfilter.bot.admin import hard_delete_user
 
-            telegram_id = user.telegram_id
             lang = user.lang
             await hard_delete_user(session, user)
-            await delete_user_events(session, telegram_id)
     await callback.message.answer(t("DELETED", lang))
     await callback.answer()
 
@@ -277,6 +274,7 @@ async def toggle_slot(callback: CallbackQuery) -> None:
         # Reassign rather than mutate: SQLAlchemy does not track in-place
         # changes to a plain ARRAY column, so a mutated list never persists.
         user.digest_hours = sorted(chosen)
+        await track(session, user, "settings_changed", field="digest_hours")
         await session.flush()
         await callback.message.edit_text(
             _notifications_text(user), reply_markup=notifications_keyboard(user)
@@ -293,6 +291,7 @@ async def toggle_pause(callback: CallbackQuery) -> None:
             await callback.answer()
             return
         user.paused = not user.paused
+        await track(session, user, "settings_changed", field="paused")
         await session.flush()
         await callback.message.edit_text(
             _notifications_text(user), reply_markup=notifications_keyboard(user)
@@ -320,6 +319,7 @@ async def backfill_menu(message: Message) -> None:
             return
         lang = user.lang
         if not is_entitled(user):
+            await track_error(session, user, "not_entitled_shown")
             await message.answer(t("NOT_ENTITLED", lang))
             return
         # Cooldown: this is the one user-triggered path that spends money, so
@@ -327,6 +327,7 @@ async def backfill_menu(message: Message) -> None:
         if user.last_backfill_at and now() - user.last_backfill_at < timedelta(
             hours=BACKFILL_COOLDOWN_HOURS
         ):
+            await track_error(session, user, "rate_limited", reason="backfill_cooldown")
             await message.answer(t("BACKFILL_COOLDOWN", lang))
             return
 
@@ -361,6 +362,9 @@ async def run_backfill(callback: CallbackQuery, bot: Bot) -> None:
     await callback.message.edit_text(t("BACKFILL_RUNNING", lang))
     sent = await digest.run_backfill(bot, user_id, days)
     if sent == 0:
+        async with session_scope() as session:
+            user = await get_user(session, callback.from_user.id)
+            await track_error(session, user, "backfill_empty")
         await callback.message.answer(t("BACKFILL_EMPTY", lang))
     await callback.answer()
 

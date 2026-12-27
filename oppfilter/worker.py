@@ -84,6 +84,9 @@ async def _log_session_and_guard(monitor) -> None:
 
 async def main() -> None:
     setup_logging()
+    from oppfilter.sentry_setup import init_sentry
+
+    init_sentry()
     log.info("worker starting")
     from oppfilter.pricing import require_known_model
     from oppfilter.session_guard import FatalSessionError, handle_fatal_session

@@ -114,6 +114,9 @@ async def pick_feedback_category(callback: CallbackQuery, state: FSMContext) -> 
             return
         lang = user.lang
         if await feedback_sent_today(session, user.id) >= DAILY_FEEDBACK_LIMIT:
+            from oppfilter.analytics import track_error
+
+            await track_error(session, user, "rate_limited", reason="feedback")
             await callback.message.answer(t("FEEDBACK_LIMIT", lang))
             await callback.answer()
             return

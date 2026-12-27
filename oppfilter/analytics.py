@@ -20,6 +20,7 @@ EVENTS = (
     "profile_submitted",
     "profile_parsed_ok",
     "profile_parse_failed",
+    "profile_failed",
     "birth_asked",
     "onboarding_completed",
     "trial_started",
@@ -35,6 +36,7 @@ EVENTS = (
     "paywall_shown",
     "invoice_opened",
     "payment_succeeded",
+    "payment_failed",
     "subscription_canceled",
     "grant_created",
     "grant_claimed",
@@ -42,13 +44,79 @@ EVENTS = (
     "user_deleted",
     "channel_added",
     "backfill_used",
+    "backfill_empty",
+    "digest_empty_skipped",
     "language_changed",
     "feedback_sent",
+    "cv_unreadable",
+    "cv_not_pdf",
+    "cv_too_big",
+    "not_entitled_shown",
+    "rate_limited",
+    "handler_error",
+    "bot_blocked",
+    "bot_unblocked",
+    "settings_changed",
+)
+
+ERROR_EVENTS = frozenset(
+    {
+        "profile_failed",
+        "profile_parse_failed",
+        "cv_unreadable",
+        "cv_not_pdf",
+        "cv_too_big",
+        "paywall_shown",
+        "not_entitled_shown",
+        "rate_limited",
+        "payment_failed",
+        "backfill_empty",
+        "digest_empty_skipped",
+        "handler_error",
+        "bot_blocked",
+    }
 )
 
 _SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
-PII_KEYS = frozenset({"name", "username", "cv", "bio", "phone", "text"})
+PII_KEYS = frozenset(
+    {
+        "name",
+        "username",
+        "cv",
+        "bio",
+        "phone",
+        "text",
+        "message",
+        "profile",
+        "raw",
+        "caption",
+        "reply",
+    }
+)
 RETENTION_DAYS = 400
+MAX_PROP_LEN = 200
+_SAFE_PROP = re.compile(r"^[A-Za-z0-9_.:@+-]{0,200}$")
+
+
+def sanitize_props(props: dict) -> dict:
+    clean: dict = {}
+    for key, value in props.items():
+        if key in PII_KEYS or key == "telegram_id":
+            continue
+        if isinstance(value, bool | int | float) or value is None:
+            clean[key] = value
+        elif isinstance(value, str):
+            if len(value) > MAX_PROP_LEN:
+                continue
+            if not _SAFE_PROP.match(value):
+                continue
+            clean[key] = value
+        else:
+            text = str(value)
+            if len(text) > MAX_PROP_LEN or not _SAFE_PROP.match(text):
+                continue
+            clean[key] = text
+    return clean
 
 
 async def track(
@@ -57,7 +125,7 @@ async def track(
     try:
         if session is None:
             return
-        clean = {k: v for k, v in props.items() if k not in PII_KEYS and k != "telegram_id"}
+        clean = sanitize_props(props)
         telegram_id = (
             user.telegram_id if user is not None else int(props.get("telegram_id") or 0)
         )
@@ -72,6 +140,12 @@ async def track(
         await session.flush()
     except Exception:
         log.exception("analytics track failed")
+
+
+async def track_error(
+    session: AsyncSession | None, user: User | None, code: str, **props
+) -> None:
+    await track(session, user, code, **props)
 
 
 def event_names_are_valid() -> bool:

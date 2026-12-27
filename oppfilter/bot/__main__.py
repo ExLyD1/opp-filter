@@ -8,10 +8,20 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 
-from oppfilter.bot import admin, billing, channels, menu, onboarding, user_feedback
+from oppfilter.bot import (
+    admin,
+    billing,
+    channels,
+    membership,
+    menu,
+    onboarding,
+    user_feedback,
+)
+from oppfilter.bot.errors import on_handler_error
 from oppfilter.config import get_settings
 from oppfilter.fsm_storage import PostgresStorage
 from oppfilter.logging_setup import setup_logging
+from oppfilter.sentry_setup import init_sentry
 
 log = logging.getLogger(__name__)
 
@@ -19,6 +29,7 @@ log = logging.getLogger(__name__)
 async def main() -> None:
     settings = get_settings()
     setup_logging(settings.log_level)
+    init_sentry()
 
     bot = Bot(
         token=settings.bot_token,
@@ -36,7 +47,9 @@ async def main() -> None:
     dp.include_router(channels.router)
     dp.include_router(billing.router)
     dp.include_router(user_feedback.router)
+    dp.include_router(membership.router)
     dp.include_router(menu.router)
+    dp.error.register(on_handler_error)
 
     @dp.update.outer_middleware()
     async def touch_last_seen(handler, event, data):

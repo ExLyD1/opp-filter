@@ -588,8 +588,12 @@ async def hard_delete_user(session, user: User) -> None:
         .where(Payment.user_id == user.id)
         .values(user_id=None, telegram_user_id=user.telegram_id)
     )
-    await track(session, None, "user_deleted", telegram_id=user.telegram_id)
+    from oppfilter.analytics import delete_user_events
+
+    telegram_id = user.telegram_id
     await session.delete(user)
+    await session.flush()
+    await delete_user_events(session, telegram_id)
 
 
 @router.callback_query(F.data.startswith("adm:dx:"))

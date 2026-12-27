@@ -7,3 +7,4 @@ alembic>=1.13
 apscheduler>=3.10,<4
 pydantic-settings>=2.2
 python-dotenv>=1.0
+sentry-sdk>=2.0
