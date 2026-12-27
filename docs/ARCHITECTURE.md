@@ -47,6 +47,10 @@ Digest, backfill, check-in, rating form, and stats all load `profile` and use th
 
 Two bot replicas cause Telegram 409 conflicts. Two workers on one auth key get the monitoring account banned.
 
+The worker takes a Postgres session-level advisory lock before it touches Telegram. A second worker logs that another worker is active, stands by, and retries every 60 seconds. It does not exit. On a fatal session error the collector disconnects, pauses collection in `worker_state`, and does not retry.
+
+The Docker image default command is `python -m oppfilter.bot`. The worker service must set `python -m oppfilter.worker`.
+
 ## Jobs and schedules
 
 | Job | Schedule | Process |
@@ -73,16 +77,22 @@ Check-ins run only for entitled `free` and `active` users, between 09:00 and 21:
 | `payments` | Stars charges; survive user deletion |
 | `access_grants` | admin free access |
 | `checkins` | weekly state machine |
-| `user_events` | funnel, no CV text |
+| `user_events` | funnel and friction codes, no message or CV text |
 | `feedback_forms` | periodic 1–5 rating |
 | `feedback_messages` | user notes from the feedback menu |
 | `fsm_state` | onboarding survives redeploy |
 | `worker_heartbeat` | last ok / error per job |
+| `worker_state` | key/value flags, including a paused collect job |
 | `ai_usage` | tokens and USD per stage per day |
+| `analytics.*` views | hashed ids and counts for Metabase; no usernames, Telegram ids, profile text, CV, or feedback text |
 
 ## Language
 
-New users get `lang=uk` regardless of Telegram `language_code`. `/start` still shows the language picker, Ukrainian first. If the picker is ignored, onboarding continues in Ukrainian. uk and en catalogs stay in sync; `tests/test_i18n.py` fails if a key exists in only one catalog.
+New users get `lang=uk` regardless of Telegram `language_code`. `/start` still shows the language picker, Ukrainian first. If the picker is ignored, onboarding continues in Ukrainian. uk and en catalogs stay in sync; `tests/test_i18n.py` fails if a key exists in only one catalog. See `docs/I18N.md`.
+
+## Analytics
+
+`user_events.props` stores codes, counts, and ids only. Unhandled handler errors become `handler_error` and the user gets a short friendly message. Optional Sentry starts only when `SENTRY_DSN` is set. Metabase reads schema `analytics` through role `metabase_ro`. Setup is in `docs/ANALYTICS.md`.
 
 ## Cost controls
 

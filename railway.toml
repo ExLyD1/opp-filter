@@ -3,7 +3,8 @@
 #   bot    start: python -m oppfilter.bot     replicas: 1
 #   worker start: python -m oppfilter.worker  replicas: 1
 # Pre-deploy bot:    python -m scripts.check_env && alembic upgrade head
-# Pre-deploy worker: python -m scripts.check_env --worker && alembic upgrade head
+# Pre-deploy worker: python -m scripts.check_env --worker && alembic upgrade head && python -m scripts.seed
+# Seed reads channels_pack.txt from the image and is safe to re-run.
 
 [build]
 builder = "DOCKERFILE"
