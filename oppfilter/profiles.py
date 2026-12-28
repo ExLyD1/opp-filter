@@ -23,6 +23,8 @@ from oppfilter import llm, taxonomy
 from oppfilter.models import UserProfile
 
 log = logging.getLogger(__name__)
+last_stop_reason: str | None = None
+last_fail_reason: str | None = None
 
 SYSTEM_PROMPT = f"""You build a structured profile of a person for a service that \
 filters youth opportunities. You are given what they wrote about themselves, their CV \
@@ -111,6 +113,9 @@ async def parse_profile(
     """
     from oppfilter.clock import now as clock_now
 
+    global last_stop_reason, last_fail_reason
+    last_stop_reason = None
+    last_fail_reason = None
     year = clock_now().year
     content: list[dict] = []
 
@@ -133,20 +138,45 @@ async def parse_profile(
         }
     )
 
-    response = await llm.complete(
-        session,
-        stage="profile",
-        system=SYSTEM_PROMPT,
-        content=content,
-        max_tokens=3000,
-    )
+    async def _call(max_tokens: int):
+        return await llm.complete(
+            session,
+            stage="profile",
+            system=SYSTEM_PROMPT,
+            content=content,
+            max_tokens=max_tokens,
+        )
+
+    response = await _call(3000)
     if response is None:
+        last_fail_reason = "llm_unavailable"
         return {}
 
-    data = llm.parse_json_object(llm.text_of(response))
-    if data is None:
-        log.warning("unparseable profile response: %r", llm.text_of(response)[:300])
-        return {}
+    raw = llm.text_of(response)
+    data = llm.parse_json_object(raw)
+    stop_reason = getattr(response, "stop_reason", None)
+    last_stop_reason = stop_reason
+    if stop_reason == "max_tokens" or data is None:
+        log.warning(
+            "profile response incomplete: stop_reason=%s length=%s; retrying",
+            stop_reason,
+            len(raw),
+        )
+        response = await _call(6000)
+        if response is None:
+            last_fail_reason = "llm_unavailable"
+            return {}
+        raw = llm.text_of(response)
+        data = llm.parse_json_object(raw)
+        last_stop_reason = getattr(response, "stop_reason", None)
+        if data is None:
+            last_fail_reason = "unparseable"
+            log.warning(
+                "unparseable profile response after retry: stop_reason=%s length=%s",
+                last_stop_reason,
+                len(raw),
+            )
+            return {}
     return data
 
 

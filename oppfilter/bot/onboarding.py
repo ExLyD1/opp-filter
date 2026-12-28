@@ -33,7 +33,7 @@ from sqlalchemy import select
 
 from oppfilter import profiles, texts
 from oppfilter.access import claim_grant_on_start
-from oppfilter.analytics import track
+from oppfilter.analytics import track, track_error
 from oppfilter.bot.common import get_user, main_kb, user_lang
 from oppfilter.clock import now
 from oppfilter.config import get_settings
@@ -173,11 +173,22 @@ async def _download_pdf(bot: Bot, message: Message, lang: str) -> str | None:
     is_pdf = (doc.mime_type == "application/pdf") or (
         (doc.file_name or "").lower().endswith(".pdf")
     )
+    telegram_id = getattr(getattr(message, "from_user", None), "id", None)
+
+    async def _track_cv(code: str) -> None:
+        if telegram_id is None:
+            return
+        async with session_scope() as session:
+            user = await get_user(session, telegram_id)
+            await track_error(session, user, code, telegram_id=telegram_id)
+
     if not is_pdf:
         await message.answer(t("CV_NOT_PDF", lang))
+        await _track_cv("cv_not_pdf")
         return None
     if (doc.file_size or 0) > MAX_CV_BYTES:
         await message.answer(t("CV_TOO_BIG", lang))
+        await _track_cv("cv_too_big")
         return None
 
     file = await bot.get_file(doc.file_id)
@@ -211,6 +222,15 @@ async def _build_profile(
         if not data or not data.get("interest_tags"):
             await thinking.delete()
             await track(session, user, "profile_parse_failed")
+            reason = profiles.last_fail_reason or (
+                "cv_unreadable" if pdf_base64 else "parse_failed"
+            )
+            props = {"reason": reason}
+            if profiles.last_stop_reason:
+                props["stop_reason"] = str(profiles.last_stop_reason)[:32]
+            await track_error(session, user, "profile_failed", **props)
+            if pdf_base64:
+                await track_error(session, user, "cv_unreadable")
             await message.answer(
                 t("CV_UNREADABLE", lang) if pdf_base64 else t("PROFILE_FAILED", lang)
             )

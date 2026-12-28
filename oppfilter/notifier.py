@@ -196,7 +196,11 @@ async def send_digest(
     if not await _send(bot, user.telegram_id, digest_header(len(ranked), local_hour, lang)):
         user.paused = True
         user.pause_reason = "inactive"
+        user.bot_blocked = True
+        from oppfilter.analytics import track_error
         from oppfilter.notify_admin import notify_admins
+
+        await track_error(session, user, "bot_blocked")
 
         await notify_admins(
             bot,

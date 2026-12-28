@@ -47,13 +47,18 @@ Production path from GitHub to a running bot. Copy-paste the commands. Never pas
 | `TZ` | yes in production | `UTC` | bot, worker | Keep process timezone UTC; user slots use each user's `tz` |
 | `USE_BATCH_API` | no | `true` | worker | Batch extraction |
 | `EXTRACT_SYNC_FRESH_MINUTES` | no | `0` | worker | `>0` extracts fresh posts synchronously |
+| `SENTRY_DSN` | no | blank | bot, worker | Optional. Leave blank to disable. Never commit a real DSN. |
+| `METABASE_RO_PASSWORD` | only for analytics setup | blank | one-off scripts | Password for role `metabase_ro`. See `docs/ANALYTICS.md`. |
 
 Validate without printing values:
 
 ```
 python -m scripts.check_env --example .env.example
+python -m scripts.check_env
 python -m scripts.check_env --worker
 ```
+
+The bot check does not require `TG_API_ID` or `TG_API_HASH`. The worker check requires those two and either `TG_SESSION_STRING` or an existing session file. If `SESSION_PATH` looks like `/app/...` and the check is not running in a container, it prints a warning and still succeeds.
 
 ## Railway project
 
@@ -66,7 +71,10 @@ python -m scripts.check_env --worker
 4. Create service `worker`:
    - Start: `python -m oppfilter.worker`
    - Replicas: **1**
-   - Pre-deploy: `python -m scripts.check_env --worker && alembic upgrade head`
+   - Pre-deploy: `python -m scripts.check_env --worker && alembic upgrade head && python -m scripts.seed`
+
+The Docker image default command is the bot (`python -m oppfilter.bot`). Always set the worker start command explicitly. Never leave the worker on the image default.
+
 5. Prefer `TG_SESSION_STRING` as a Railway secret. If a file is required, mount a volume at `/app/sessions`.
 6. Restart policy: restart on failure.
 7. Set `TZ=UTC` on both services.
@@ -85,7 +93,7 @@ railway run python -m scripts.seed
 # then start worker, then bot
 ```
 
-Handles can live in `channels_pack.txt` (one per line, `#` comments). `python -m scripts.seed` is idempotent and prints counts only.
+The image copies `channels_pack.txt` (77 handles, one per line, `#` comments allowed). `python -m scripts.seed` reads that file, stays idempotent, and prints counts only. It does not need `prototype/`.
 
 One-off commands: `railway run <cmd>` or the service shell in the dashboard.
 
@@ -97,9 +105,13 @@ One-off commands: `railway run <cmd>` or the service shell in the dashboard.
 - Main menu: Профіль, Канали, Що я пропустив, Сповіщення, Підписка, Налаштування, Зворотний зв'язок. `/help` still works. Old labels `⚙️ Сповіщення` and `❓ Допомога` are accepted for one release.
 - Admin `/admin` is silent for non-admins. The panel is Ukrainian.
 - Worker logs show collect/extract without a second Telegram client.
+- Worker logs name the session source (`string` or `file`) and the Telegram account id. They never print the session string.
+- If a second worker starts, it logs `another worker is active, standing by` and waits. It does not touch Telegram.
+- Admin **Стан системи** shows whether collection is paused and why.
 - A free grant via `/admin` → Видати доступ makes the friend entitled after `/start`.
 - Paywall appears once after trial expiry.
 - Feedback does not require a subscription. Apply the `feedback_messages` migration with `alembic upgrade head`.
+- After `alembic upgrade head`, schema `analytics` exists with read-only views. See `docs/ANALYTICS.md`.
 
 ## Rotate secrets
 
@@ -159,6 +171,20 @@ Never restore over a live worker that still holds the monitoring session.
 
 Stop the Railway worker service and wait until it exits before starting another process with the same session.
 
+The worker takes a Postgres lock at startup. A second worker stands by and retries every 60 seconds. It never exits just because the lock is busy, so Railway will not restart-loop it.
+
+## If collection is paused after a session error
+
+If Telegram reports that the session was used from two places, revoked, or the account is gone, the worker stops collection, disconnects, and messages every admin in Ukrainian with the fix steps. The same notice is sent at most once per 24 hours while paused.
+
+1. Stop the worker and wait until it exits.
+2. Log in again: `python -m scripts.login`
+3. Make a session string: `python -m scripts.session_tools to-string`
+4. Replace `TG_SESSION_STRING` on the **worker** service only.
+5. Redeploy the worker once.
+
+Do not start a local worker while production holds the same session.
+
 ## Analytics retention
 
 Events older than 400 days are deleted by the daily worker job. `/delete_me` removes the user's events except an anonymous `user_deleted` row.
@@ -173,6 +199,11 @@ Reading without joining avoids Telegram's ~500 membership ceiling. Users may add
 - Run the worker locally while production holds the same session.
 - Post `.env`, `tdata/`, or session files anywhere.
 - Use a personal Telegram session for monitoring.
+- Leave the worker start command as the image default. The default starts the bot.
+
+## Analytics and Metabase
+
+See `docs/ANALYTICS.md`. After merge, run `alembic upgrade head` so schema `analytics` exists, then create role `metabase_ro` with `python -m scripts.create_readonly_role`.
 
 ## Personal sessions (H2)
 

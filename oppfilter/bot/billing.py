@@ -97,15 +97,24 @@ async def send_invoice(callback: CallbackQuery) -> None:
     _title_key, stars, _days, recurring = PLANS[plan]
     title = t(_title_key, lang)
     bot = callback.bot
-    link = await bot.create_invoice_link(
-        title=title,
-        description=t("INVOICE_DESC", lang),
-        payload=f"plan:{plan}",
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label=title, amount=stars)],
-        subscription_period=MONTH_SECONDS if recurring else None,
-    )
+    try:
+        link = await bot.create_invoice_link(
+            title=title,
+            description=t("INVOICE_DESC", lang),
+            payload=f"plan:{plan}",
+            provider_token="",
+            currency="XTR",
+            prices=[LabeledPrice(label=title, amount=stars)],
+            subscription_period=MONTH_SECONDS if recurring else None,
+        )
+    except Exception:
+        async with session_scope() as session:
+            user = await get_user(session, callback.from_user.id)
+            from oppfilter.analytics import track_error
+
+            await track_error(session, user, "payment_failed", reason="invoice")
+        await callback.answer()
+        return
     await callback.message.answer(
         t("INVOICE_DESC", lang),
         reply_markup=InlineKeyboardMarkup(

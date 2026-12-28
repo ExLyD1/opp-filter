@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     checkin_paid_behavior: str = "keep_until_period_end"
     feedback_form_interval_days: int = 14
     log_level: str = "INFO"
+    sentry_dsn: str = ""
 
     @field_validator("database_url", mode="before")
     @classmethod

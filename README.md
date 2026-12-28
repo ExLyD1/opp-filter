@@ -218,10 +218,9 @@ tests/              51 tests
 job that reads 11 channels as *you*, judges them against a hardcoded profile,
 and DMs you the survivors.
 
-It still runs — `scripts/seed.py` reads `prototype/channels.py` and the
-repo-root `state.json` to carry the channel list **and the per-channel
-cursors** into the new database, so the product picks up where the script left
-off instead of re-reading (and re-paying to analyse) months of backlog.
+The product seed reads `channels_pack.txt` at the repo root. If `state.json`
+is present, `scripts/seed.py` can still carry per-channel cursors into the
+database so a first collection pass can pick up where a previous run left off.
 
 Your actual eligibility profile lives in `prototype/profile_local.py`, which is
 gitignored — see `prototype/profile.py` for the template. `.env`, `run.log`

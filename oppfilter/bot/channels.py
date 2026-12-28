@@ -246,6 +246,9 @@ async def add_channels(message: Message, state: FSMContext) -> None:
             or 0
         )
         if recent_adds + len(handles) > ADD_RATE_PER_HOUR:
+            from oppfilter.analytics import track_error
+
+            await track_error(session, user, "rate_limited", reason="channel_adds")
             await message.answer(t("SLOW_DOWN", user.lang))
             return
         result = await subscribe_channels(session, user, handles)

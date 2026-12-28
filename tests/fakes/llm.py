@@ -25,6 +25,7 @@ class FakeTextBlock:
 class FakeResponse:
     content: list[FakeTextBlock]
     usage: FakeUsage = field(default_factory=FakeUsage)
+    stop_reason: str = "end_turn"
 
 
 @dataclass
@@ -58,6 +59,10 @@ class FakeAnthropic:
         self.auto = False
         self.messages = self
         self.batches = self
+        self.script_queue: dict[str, list[tuple[str, str]]] = {}
+
+    def queue_script(self, stage: str, payload: str, stop_reason: str = "end_turn") -> None:
+        self.script_queue.setdefault(stage, []).append((payload, stop_reason))
 
     def set_script(self, stage: str, payload: str) -> None:
         self.scripts[stage] = payload
@@ -101,10 +106,15 @@ class FakeAnthropic:
         )
         if stage in self.fail_stages:
             raise ConnectionError("anthropic down")
-        text = self.scripts.get(stage, "{}")
-        if self.auto:
-            text = self._auto_payload(stage, content) or text
-        return FakeResponse(content=[FakeTextBlock(text=text)])
+        stop_reason = "end_turn"
+        queued = self.script_queue.get(stage)
+        if queued:
+            text, stop_reason = queued.pop(0)
+        else:
+            text = self.scripts.get(stage, "{}")
+            if self.auto:
+                text = self._auto_payload(stage, content) or text
+        return FakeResponse(content=[FakeTextBlock(text=text)], stop_reason=stop_reason)
 
     def _auto_payload(self, stage: str, content: Any) -> str | None:
         blob = content if isinstance(content, str) else str(content)

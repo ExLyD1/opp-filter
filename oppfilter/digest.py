@@ -51,6 +51,9 @@ async def _send_one_digest(bot: Bot, user: User, profile: UserProfile, hour: int
         if not rows:
             # Nothing to say. Staying silent is correct -- a daily "no
             # matches today" message trains people to mute the bot.
+            from oppfilter.analytics import track_error
+
+            await track_error(session, db_user, "digest_empty_skipped")
             return False
 
         ranked = await ranker.rank(session, profile, rows, lang=db_user.lang)
@@ -83,6 +86,8 @@ async def run_digests(bot: Bot) -> int:
     async with session_scope() as session:
         candidates = await matcher.entitled_users(session)
     for user, profile in candidates:
+        if getattr(user, "bot_blocked", False):
+            continue
         local = _local_now(user)
         if local.hour not in (user.digest_hours or []) or matcher.is_quiet_hour(
             user, local
@@ -116,7 +121,7 @@ async def send_paywalls(bot: Bot) -> int:
             ).scalars()
         )
         for user in users:
-            if user.onboarded_at is None or user.paused:
+            if user.onboarded_at is None or user.paused or user.bot_blocked:
                 continue
             if user.subscription_status == FREE:
                 continue

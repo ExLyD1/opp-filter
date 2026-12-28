@@ -130,4 +130,5 @@ STRINGS = {
     "SLOT_MIDDAY": "Midday",
     "SLOT_EVENING": "Evening",
     "CHANNEL_FALLBACK": "channel",
+    "HANDLER_ERROR": "Something went wrong. Try again or send /start.",
 }

@@ -54,154 +54,210 @@ async def _safe(name: str, factory) -> None:
         await mark_error(name, str(exc))
         if _fail_ticks[name] >= 3:
             from oppfilter.notify_admin import notify_admins
+            from oppfilter.session_guard import scrub_error_message
 
             await notify_admins(
                 bot_holder.get("bot"),
-                f"Job {name} failed 3 ticks in a row",
+                (
+                    f"Job {name} failed {_fail_ticks[name]} ticks in a row: "
+                    f"{type(exc).__name__}: {scrub_error_message(exc)}"
+                ),
                 dedup_key=f"jobfail:{name}",
             )
 
 
+async def _log_session_and_guard(monitor) -> None:
+    source = "string" if _settings.tg_session_string else "file"
+    log.info("session source: %s", source)
+    me = await monitor.get_me()
+    account_id = getattr(me, "id", None)
+    personal_ids = _settings.personal_tg_id_list
+    matches_personal = account_id in personal_ids if account_id is not None else False
+    log.info(
+        "telegram account id=%s personal_match=%s",
+        account_id,
+        matches_personal,
+    )
+    if matches_personal:
+        raise RuntimeError("personal account must not be used for monitoring")
+
+
 async def main() -> None:
     setup_logging()
+    from oppfilter.sentry_setup import init_sentry
+
+    init_sentry()
     log.info("worker starting")
     from oppfilter.pricing import require_known_model
+    from oppfilter.session_guard import FatalSessionError, handle_fatal_session
+    from oppfilter.worker_lock import WorkerLock
 
     require_known_model(_settings.model)
 
-    bot = Bot(token=_settings.bot_token)
-    bot_holder["bot"] = bot
-    from oppfilter.llm import set_budget_bot
+    lock = WorkerLock()
+    await lock.wait_until_acquired()
 
-    set_budget_bot(bot)
-    scheduler = AsyncIOScheduler(timezone="UTC")
+    bot = None
     monitor = None
+    scheduler = None
     try:
-        monitor = collector.make_client()
-        await collector.ensure_client(monitor)
-    except Exception:
-        log.exception("could not open monitoring session at startup")
+        bot = Bot(token=_settings.bot_token)
+        bot_holder["bot"] = bot
+        from oppfilter.llm import set_budget_bot
 
-    # These MUST be coroutine functions. APScheduler awaits a coroutine
-    # function it is given, but a plain lambda returning a coroutine is just a
-    # sync callable -- it gets called, hands back an un-awaited coroutine, and
-    # the scheduler drops it on the floor. That silently turns every job into a
-    # no-op, with nothing but a RuntimeWarning to show for it.
-    async def collect_job() -> None:
-        await _safe("collect", lambda: collector.run_collection(client=monitor, bot=bot))
+        set_budget_bot(bot)
+        scheduler = AsyncIOScheduler(timezone="UTC")
+        try:
+            monitor = collector.make_client()
+            live = await collector.ensure_client(monitor)
+            if live is not None:
+                await _log_session_and_guard(live)
+        except FatalSessionError as exc:
+            await handle_fatal_session(exc.cause, client=monitor, bot=bot)
+        except RuntimeError:
+            log.error("refusing to run monitoring on a personal account")
+            await collector.close_client()
+            if monitor is not None:
+                try:
+                    await monitor.disconnect()
+                except Exception:
+                    log.exception("monitor disconnect failed")
+            raise
+        except Exception:
+            log.exception("could not open monitoring session at startup")
 
-    async def extract_job() -> None:
-        await _safe("extract", extractor.run_extraction)
+        # These MUST be coroutine functions. APScheduler awaits a coroutine
+        # function it is given, but a plain lambda returning a coroutine is just a
+        # sync callable -- it gets called, hands back an un-awaited coroutine, and
+        # the scheduler drops it on the floor. That silently turns every job into a
+        # no-op, with nothing but a RuntimeWarning to show for it.
+        async def collect_job() -> None:
+            await _safe(
+                "collect", lambda: collector.run_collection(client=monitor, bot=bot)
+            )
 
-    async def digest_job() -> None:
-        await _safe("digest", lambda: digest.run_digests(bot))
+        async def extract_job() -> None:
+            await _safe("extract", extractor.run_extraction)
 
-    async def checkin_job() -> None:
-        from oppfilter.checkins import checkin_job as run_checkins
+        async def digest_job() -> None:
+            await _safe("digest", lambda: digest.run_digests(bot))
 
-        await _safe("checkin", lambda: run_checkins(bot))
+        async def checkin_job() -> None:
+            from oppfilter.checkins import checkin_job as run_checkins
 
-    async def form_job() -> None:
-        from oppfilter.feedback import form_job as run_forms
+            await _safe("checkin", lambda: run_checkins(bot))
 
-        await _safe("forms", lambda: run_forms(bot))
+        async def form_job() -> None:
+            from oppfilter.feedback import form_job as run_forms
 
-    async def alerts_job() -> None:
-        from oppfilter.alerts import push_health_alerts
+            await _safe("forms", lambda: run_forms(bot))
 
-        await _safe("alerts", lambda: push_health_alerts(bot))
+        async def alerts_job() -> None:
+            from oppfilter.alerts import push_health_alerts
 
-    async def retention_job() -> None:
-        from oppfilter.analytics import purge_old_events
-        from oppfilter.db import session_scope
+            await _safe("alerts", lambda: push_health_alerts(bot))
 
-        async def _purge():
-            async with session_scope() as session:
-                await purge_old_events(session)
+        async def retention_job() -> None:
+            from oppfilter.analytics import purge_old_events
+            from oppfilter.db import session_scope
 
-        await _safe("retention", _purge)
+            async def _purge():
+                async with session_scope() as session:
+                    await purge_old_events(session)
 
-    scheduler.add_job(
-        collect_job,
-        "interval",
-        minutes=_settings.collect_interval_minutes,
-        max_instances=1,
-        coalesce=True,
-        next_run_time=now(),  # sweep at boot, not in 30 min
-        jitter=300,
-        id="collect",
-    )
+            await _safe("retention", _purge)
 
-    # Extraction runs more often than digests so that batch submissions have
-    # time to come back before a slot fires.
-    scheduler.add_job(
-        extract_job,
-        "interval",
-        minutes=20,
-        max_instances=1,
-        coalesce=True,
-        id="extract",
-    )
+        scheduler.add_job(
+            collect_job,
+            "interval",
+            minutes=_settings.collect_interval_minutes,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=now(),  # sweep at boot, not in 30 min
+            jitter=300,
+            id="collect",
+        )
 
-    # Hourly, so each user is served at their own local digest slots without
-    # needing a job per user.
-    scheduler.add_job(
-        digest_job,
-        "cron",
-        minute=5,
-        max_instances=1,
-        coalesce=True,
-        id="digest",
-    )
+        # Extraction runs more often than digests so that batch submissions have
+        # time to come back before a slot fires.
+        scheduler.add_job(
+            extract_job,
+            "interval",
+            minutes=20,
+            max_instances=1,
+            coalesce=True,
+            id="extract",
+        )
 
-    scheduler.add_job(
-        checkin_job,
-        "cron",
-        minute=15,
-        max_instances=1,
-        coalesce=True,
-        id="checkin",
-    )
-    scheduler.add_job(
-        form_job, "cron", minute=25, max_instances=1, coalesce=True, id="forms"
-    )
-    scheduler.add_job(
-        alerts_job, "interval", minutes=30, max_instances=1, coalesce=True, id="alerts"
-    )
-    scheduler.add_job(
-        retention_job,
-        "cron",
-        hour=3,
-        minute=0,
-        max_instances=1,
-        coalesce=True,
-        id="retention",
-    )
+        # Hourly, so each user is served at their own local digest slots without
+        # needing a job per user.
+        scheduler.add_job(
+            digest_job,
+            "cron",
+            minute=5,
+            max_instances=1,
+            coalesce=True,
+            id="digest",
+        )
 
-    scheduler.start()
-    log.info(
-        "scheduled: collect/%dmin, extract/20min, digest hourly (batch_api=%s)",
-        _settings.collect_interval_minutes,
-        _settings.use_batch_api,
-    )
+        scheduler.add_job(
+            checkin_job,
+            "cron",
+            minute=15,
+            max_instances=1,
+            coalesce=True,
+            id="checkin",
+        )
+        scheduler.add_job(
+            form_job, "cron", minute=25, max_instances=1, coalesce=True, id="forms"
+        )
+        scheduler.add_job(
+            alerts_job,
+            "interval",
+            minutes=30,
+            max_instances=1,
+            coalesce=True,
+            id="alerts",
+        )
+        scheduler.add_job(
+            retention_job,
+            "cron",
+            hour=3,
+            minute=0,
+            max_instances=1,
+            coalesce=True,
+            id="retention",
+        )
 
-    stop = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop.set)
+        scheduler.start()
+        log.info(
+            "scheduled: collect/%dmin, extract/20min, digest hourly (batch_api=%s)",
+            _settings.collect_interval_minutes,
+            _settings.use_batch_api,
+        )
 
-    try:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+
         await stop.wait()
     finally:
         log.info("worker stopping")
-        scheduler.shutdown(wait=False)
+        if scheduler is not None:
+            try:
+                scheduler.shutdown(wait=False)
+            except Exception:
+                log.debug("scheduler already stopped")
         await collector.close_client()
         if monitor is not None:
             try:
                 await monitor.disconnect()
             except Exception:
                 log.exception("monitor disconnect failed")
-        await bot.session.close()
+        if bot is not None:
+            await bot.session.close()
+        await lock.release()
 
 
 if __name__ == "__main__":

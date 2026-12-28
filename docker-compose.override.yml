@@ -7,12 +7,14 @@ services:
       - ./oppfilter:/app/oppfilter
       - ./migrations:/app/migrations
       - ./scripts:/app/scripts
+      - ./channels_pack.txt:/app/channels_pack.txt:ro
 
   worker:
     volumes:
       - ./oppfilter:/app/oppfilter
       - ./migrations:/app/migrations
       - ./scripts:/app/scripts
+      - ./channels_pack.txt:/app/channels_pack.txt:ro
       - ./sessions:/app/sessions
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini:ro

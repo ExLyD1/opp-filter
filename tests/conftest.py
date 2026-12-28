@@ -53,6 +53,7 @@ async def session():
     _guard()
     engine = create_async_engine(TEST_DB_URL)
     async with engine.begin() as conn:
+        await conn.exec_driver_sql("DROP SCHEMA IF EXISTS analytics CASCADE")
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
 
@@ -67,4 +68,11 @@ async def session():
     # pooled connection reused across tests is tied to a closed loop and blows
     # up on teardown. Disposing it makes each test that calls session_scope()
     # open its own connections.
+    await app_db.engine.dispose()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _dispose_app_engine():
+    """Drop pooled app connections so the next test gets a fresh event loop."""
+    yield
     await app_db.engine.dispose()

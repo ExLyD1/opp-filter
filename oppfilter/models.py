@@ -96,6 +96,7 @@ class User(Base):
     quiet_from: Mapped[int | None] = mapped_column(Integer)
     quiet_to: Mapped[int | None] = mapped_column(Integer)
     paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    bot_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
 
     # Cooldown for the on-demand "analyse the last N days" button, so it
     # cannot be spammed into a ranker-call bill.
@@ -560,7 +561,10 @@ class UserEvent(Base):
         DateTime(timezone=True), server_default=func.now(), index=True
     )
 
-    __table_args__ = (Index("ix_user_events_event_created", "event", "created_at"),)
+    __table_args__ = (
+        Index("ix_user_events_event_created", "event", "created_at"),
+        Index("ix_user_events_user_created", "user_id", "created_at"),
+    )
 
 
 class FeedbackMessage(Base):

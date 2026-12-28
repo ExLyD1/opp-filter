@@ -31,7 +31,7 @@ Users lists 10 per page as `@username · статус · остання акти
 
 ## Delete
 
-Delete asks for Підтвердити. Profile, channels, matches, check-ins, forms, feedback messages, and events cascade. Payments stay for accounting (`user_id` cleared). Active grants are revoked. The confirm text says they can start a new trial; pause instead if you want to block them.
+Delete asks for Підтвердити. Profile, channels, matches, check-ins, forms, feedback messages, and events are removed. Payments stay for accounting (`user_id` cleared). Active grants are revoked. The confirm text says they can start a new trial; pause instead if you want to block them. Users who blocked the bot are skipped by digests until they unblock.
 
 ## Stats
 
@@ -47,7 +47,7 @@ with counts and step conversion %. Completed trial means `trial_ended` while sti
 
 ## Health and alerts
 
-Стан системи shows monitor connection, last collect/extract/digest, today's spend vs budget, and failed channels.
+Стан системи shows monitor connection, last collect/extract/digest, today's spend vs budget, and failed channels. If collection is paused after a session error, the screen says so and shows the reason.
 
 You are notified when:
 
@@ -58,7 +58,8 @@ You are notified when:
 - a user sends feedback
 - the daily AI budget trips (once per day)
 - the monitor, backlog, or failed-channel thresholds fire
-- a job fails 3 ticks in a row
+- a job fails 3 ticks in a row (the alert includes the error class, a short cleaned message, and the consecutive count)
+- the monitoring session dies or was used from two places (collection pauses; follow the Ukrainian fix steps in the message)
 
 ## Pause vs delete
 

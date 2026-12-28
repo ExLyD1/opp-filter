@@ -25,13 +25,16 @@ from datetime import datetime, timedelta
 from sqlalchemy import func, or_, select
 from telethon import TelegramClient
 from telethon.errors import (
+    AuthKeyDuplicatedError,
     AuthKeyError,
+    AuthKeyUnregisteredError,
     ChannelPrivateError,
     FloodWaitError,
     InviteRequestSentError,
     RPCError,
     SessionRevokedError,
     UserDeactivatedBanError,
+    UserDeactivatedError,
     UsernameNotOccupiedError,
 )
 from telethon.sessions import StringSession
@@ -65,7 +68,14 @@ _monitor_connected = False
 _auth_incident = False
 _reconnect_delay = 1.0
 
-FATAL_AUTH = (AuthKeyError, SessionRevokedError, UserDeactivatedBanError)
+FATAL_AUTH = (
+    AuthKeyDuplicatedError,
+    AuthKeyUnregisteredError,
+    AuthKeyError,
+    SessionRevokedError,
+    UserDeactivatedError,
+    UserDeactivatedBanError,
+)
 
 
 def monitor_connected() -> bool:
@@ -176,6 +186,8 @@ async def drain_join_queue(client) -> int:
             session.add(ChannelJoinLog(channel_id=channel.id, ok=False, error=str(e)))
             log.info("cannot join %s: %s", channel.tg_handle, e)
             return 0
+        except FATAL_AUTH:
+            raise
         except RPCError as e:
             channel.error = f"{type(e).__name__}: {e}"
             session.add(ChannelJoinLog(channel_id=channel.id, ok=False, error=str(e)))
@@ -211,6 +223,8 @@ async def resolve_pending_channels(client) -> int:
             except FloodWaitError as e:
                 await _record_flood_wait(session, channel, e.seconds)
                 continue
+            except FATAL_AUTH:
+                raise
             except (ChannelPrivateError, ValueError, RPCError) as e:
                 channel.status = FAILED
                 channel.error = f"{type(e).__name__}: {e}"
@@ -300,6 +314,8 @@ async def collect(client) -> int:
                 channel.error = f"{type(e).__name__}: {e}"
                 log.info("channel %s requires membership -- queued", channel.tg_handle)
                 continue
+            except FATAL_AUTH:
+                raise
             except (ValueError, RPCError) as e:
                 channel.error = f"resolve failed: {e}"
                 log.warning("could not resolve %s: %s", channel.tg_handle, e)
@@ -344,6 +360,8 @@ async def collect(client) -> int:
                 channel.status = PENDING_JOIN
                 channel.error = f"{type(e).__name__}: {e}"
                 continue
+            except FATAL_AUTH:
+                raise
             except RPCError as e:
                 channel.error = f"fetch failed: {e}"
                 log.warning("fetch failed for %s: %s", channel.tg_handle, e)
@@ -375,13 +393,25 @@ async def ensure_client(client=None):
         checker = getattr(client, "is_connected", None)
         if callable(checker):
             connected = checker()
-        if not connected:
-            await client.connect()
-        if hasattr(client, "is_user_authorized") and not await client.is_user_authorized():
+        try:
+            if not connected:
+                await client.connect()
+            if (
+                hasattr(client, "is_user_authorized")
+                and not await client.is_user_authorized()
+            ):
+                _monitor_connected = False
+                _auth_incident = True
+                return None
+            await _guard_personal_account(client)
+        except FATAL_AUTH as exc:
             _monitor_connected = False
             _auth_incident = True
+            from oppfilter.session_guard import FatalSessionError, is_fatal_session_error
+
+            if is_fatal_session_error(exc):
+                raise FatalSessionError(exc) from exc
             return None
-        await _guard_personal_account(client)
         _monitor_connected = True
         return client
 
@@ -403,10 +433,14 @@ async def ensure_client(client=None):
             _reconnect_delay = 1.0
             _auth_incident = False
             return _client
-        except FATAL_AUTH:
+        except FATAL_AUTH as exc:
             _monitor_connected = False
             _auth_incident = True
-            log.error("monitoring account unauthorized/banned")
+            log.error("monitoring account unauthorized/banned: %s", type(exc).__name__)
+            from oppfilter.session_guard import FatalSessionError, is_fatal_session_error
+
+            if is_fatal_session_error(exc):
+                raise FatalSessionError(exc) from exc
             return None
         except RuntimeError:
             raise
@@ -432,7 +466,21 @@ async def close_client() -> None:
 async def run_collection(client=None, bot=None) -> int:
     """Sweep using a persistent client when the worker supplies one."""
     global _auth_incident
+    from oppfilter.session_guard import (
+        FatalSessionError,
+        collection_paused,
+        handle_fatal_session,
+        is_fatal_session_error,
+        notify_session_paused,
+    )
+
+    paused, reason = await collection_paused()
+    if paused:
+        await notify_session_paused(bot, reason or "session")
+        return 0
+
     owned = client is None
+    live = None
     try:
         live = await ensure_client(client)
         if live is None:
@@ -452,6 +500,14 @@ async def run_collection(client=None, bot=None) -> int:
         async with session_scope() as session:
             await _state_set(session, MONITOR_CONNECTED_KEY, "1")
         return n
+    except FatalSessionError as exc:
+        await handle_fatal_session(exc.cause, client=live or client, bot=bot)
+        return 0
+    except Exception as exc:
+        if is_fatal_session_error(exc):
+            await handle_fatal_session(exc, client=live or client, bot=bot)
+            return 0
+        raise
     finally:
         # Persistent mode: do not disconnect between sweeps.
         if owned and client is None:
